@@ -680,14 +680,17 @@ func (r *Raft) sendAppend(i int) {
 	}
 }
 
-// broadcast pushes new entries and the commit index to every follower.
+// broadcast pushes new entries and the commit index to every follower. It
+// sends only when there is something new to say: entries inside the window, the
+// commit index, or a snapshot (rate limited inside sendSnapshot). A follower
+// whose window is full is not sent empty messages; the heartbeat covers it.
 func (r *Raft) broadcast() {
 	for i := range r.peers {
 		if i == r.self {
 			continue
 		}
 		for k := 0; k < maxMsgsPerReady; k++ {
-			if r.next[i] > r.lastIndex() && r.sentCommit[i] >= r.commit {
+			if !r.somethingToSend(i) {
 				break
 			}
 			before := r.next[i]
@@ -697,6 +700,19 @@ func (r *Raft) broadcast() {
 			}
 		}
 	}
+}
+
+// somethingToSend: follower i needs entries that fit in its window, the leader's
+// commit index, or a snapshot.
+func (r *Raft) somethingToSend(i int) bool {
+	nx := r.next[i]
+	switch {
+	case nx <= r.snapIndex:
+		return true // needs a snapshot; sendSnapshot limits the rate
+	case nx <= r.lastIndex() && nx-r.match[i]-1 < maxInflight:
+		return true
+	}
+	return r.sentCommit[i] < r.commit
 }
 
 // ---- InstallSnapshot (Fig.13, single chunk) -------------------------------
@@ -825,9 +841,12 @@ func (r *Raft) Ready() (Ready, bool) {
 	return rd, rd.Synced || len(rd.Messages) > 0 || len(rd.Committed) > 0 || rd.Snapshot != nil
 }
 
+// commitNotSent: some follower that is not waiting for a snapshot has not been
+// told the current commit index. (A follower that needs a snapshot learns it
+// from the snapshot path; counting it here would make every Ready send again.)
 func (r *Raft) commitNotSent() bool {
 	for i := range r.peers {
-		if i != r.self && r.sentCommit[i] < r.commit {
+		if i != r.self && r.next[i] > r.snapIndex && r.sentCommit[i] < r.commit {
 			return true
 		}
 	}
