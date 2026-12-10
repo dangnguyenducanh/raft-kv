@@ -32,6 +32,7 @@ func main() {
 	data := flag.String("data", "", "data directory")
 	fsync := flag.String("fsync", "sync", "sync | none (none is for benchmarks only and unsafe: a power loss can lose acknowledged data)")
 	snap := flag.Int("snap-bytes", 1<<20, "snapshot when the retained log exceeds this many bytes")
+	ticks := flag.String("election-ticks", "30,60", "election timeout range in 10 ms ticks, lo,hi (drawn uniformly from [lo, hi))")
 	admin := flag.Bool("admin", false, "serve the fault-injection Admin service (tests only)")
 	flag.Parse()
 
@@ -54,9 +55,13 @@ func main() {
 			ctrlAddrs = append(ctrlAddrs, transport.Addr(a))
 		}
 	}
+	var et [2]int
+	if _, err := fmt.Sscanf(*ticks, "%d,%d", &et[0], &et[1]); err != nil {
+		log.Fatalf("kvserver: bad --election-ticks %q", *ticks)
+	}
 	h, err := host.Start(host.Options{
 		Kind: replica.Kind(*kind), Group: uint32(*group), ID: *id, Book: book, Ctrl: ctrlAddrs,
-		Dir: *data, NoFsync: *fsync == "none", SnapBytes: *snap, Admin: *admin,
+		Dir: *data, NoFsync: *fsync == "none", SnapBytes: *snap, Admin: *admin, ElectionTicks: et,
 	})
 	if err != nil {
 		log.Fatalf("kvserver: %v", err)
