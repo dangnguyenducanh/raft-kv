@@ -44,6 +44,11 @@ type Store struct {
 	inflight []op
 	pending  []op
 
+	// PreserveOnCrash makes the next Crash keep every in-flight operation (the
+	// fsync finished a moment before the power went). Scripted scenarios use it
+	// to make a particular write survive.
+	PreserveOnCrash bool
+
 	// Syncs counts Sync calls that had work to do (used by tests and stats).
 	Syncs int
 }
@@ -111,7 +116,9 @@ func (s *Store) LogBytes() int { return s.view.LogBytes() }
 func (s *Store) Crash(rng *rand.Rand) *Store {
 	rest := append(append([]op(nil), s.inflight...), s.pending...)
 	keep := 0
-	if len(rest) > 0 && rng.IntN(2) == 0 {
+	if s.PreserveOnCrash {
+		keep = len(rest)
+	} else if len(rest) > 0 && rng.IntN(2) == 0 {
 		keep = rng.IntN(len(rest) + 1)
 	}
 	for _, o := range rest[:keep] {
