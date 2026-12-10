@@ -1,0 +1,6 @@
+load average at start: 66.71 57.34 52.09; 500 seeds x 5 random profiles, mutant M3, no figure8 profile
+    mutants_test.go:120: mutant M3 (leader commits an earlier-term entry by counting replicas (Figure 8)) survived 500 seeds x 5 profiles
+--- FAIL: TestMutantsDetected (133.98s)
+FAIL
+FAIL	github.com/dangnguyenducanh/raft-kv/internal/sim	133.994s
+FAIL

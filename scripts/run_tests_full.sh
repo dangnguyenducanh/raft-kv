@@ -19,8 +19,8 @@ test -z "$(gofmt -l .)" || { echo "gofmt not clean"; exit 1; }
 go vet ./...
 
 start=$(date +%s)
-taskset -c "$RAFTKV_CORES" go test -p 3 -parallel 3 -count=1 -v ./... 2>&1 | tee -a logs/full_suite.log | grep -E '^(---|ok|FAIL|PASS|panic)|violations|runs \(|histories|TOTAL|snapshots installed|shard installs' || true
+taskset -c "$RAFTKV_CORES" go test -p 3 -parallel 3 -count=1 -timeout 0 -v ./... 2>&1 | tee -a logs/full_suite.log | grep -E '^(---|ok|FAIL|PASS|panic)|violations|runs \(|histories|TOTAL|snapshots installed|shard installs' || true
 echo "safety suites wall time: $(( $(date +%s) - start )) s, load average at end: $(cut -d' ' -f1-3 /proc/loadavg)" | tee -a logs/full_suite.log
 
 echo "== mutants ==" | tee -a logs/full_suite.log
-taskset -c "$RAFTKV_CORES" go test -tags mutants -count=1 -v -run TestMutantsDetected ./internal/sim 2>&1 | tee -a logs/full_suite.log | grep -E 'detected|survived|^(---|ok|FAIL)'
+taskset -c "$RAFTKV_CORES" go test -tags mutants -count=1 -timeout 0 -v -run TestMutantsDetected ./internal/sim 2>&1 | tee -a logs/full_suite.log | grep -E 'detected|survived|^(---|ok|FAIL)'

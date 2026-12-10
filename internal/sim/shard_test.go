@@ -206,4 +206,16 @@ func TestMigrationNoLoss(t *testing.T) {
 		migs += r.Stats.Migrations
 	}
 	t.Logf("%d runs, %d shard installs: every acknowledged Put was readable after the migrations", len(ps), migs)
+	if os.Getenv("RAFTKV_WRITE_RESULTS") == "1" {
+		failures := 0
+		for _, r := range out {
+			if r.Failure != nil {
+				failures++
+			}
+		}
+		line := fmt.Sprintf("runs,failures,shard_installs\n%d,%d,%d\n", len(ps), failures, migs)
+		if err := os.WriteFile(filepath.Join(repoRoot(), "results", "migration_noloss.csv"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

@@ -1,0 +1,13 @@
+load average at start: 62.79 60.44 54.02
+== current code (fix of f23c341 applied) ==
+    shard_test.go:148: history 0 ops, verdict Ok, stats {Events:124762 Messages:79633 Drops:7696 Dups:0 Crashes:0 PowerLosses:0 Partitions:26 Pauses:0 Elections:94 LeaderTerms:0 Commits:0 Compactions:105 SnapsSent:0 SnapsInst:3 Completed:0 Fig8Rounds:0 KVOps:418 KVRetried:0 KVRetryCross:0 SnapSuffixKept:0 Migrations:37 Configs:11 Reconfigs:11 DisruptRan:0 DisruptVictimTerms:0 DisruptTermBump:0 Dis
+--- PASS: TestReplayShard (0.65s)
+PASS
+ok  	github.com/dangnguyenducanh/raft-kv/internal/sim	0.680s
+== same code with the fix of f23c341 reverted ==
+    shard_test.go:148: history 0 ops, verdict Ok, stats {Events:1000001 Messages:991202 Drops:3290 Dups:0 Crashes:0 PowerLosses:0 Partitions:7 Pauses:0 Elections:26 LeaderTerms:0 Commits:0 Compactions:125 SnapsSent:0 SnapsInst:1 Completed:0 Fig8Rounds:0 KVOps:74 KVRetried:0 KVRetryCross:0 SnapSuffixKept:0 Migrations:13 Configs:4 Reconfigs:4 DisruptRan:0 DisruptVictimTerms:0 DisruptTermBump:0 Disru
+    shard_test.go:150: Liveness at t=9.539372923s: event budget of 1000000 exceeded: the run does not settle
+--- FAIL: TestReplayShard (3.36s)
+FAIL
+FAIL	github.com/dangnguyenducanh/raft-kv/internal/sim	3.479s
+FAIL

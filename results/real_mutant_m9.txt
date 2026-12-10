@@ -1,0 +1,14 @@
+load average at start: 55.28 52.33 49.52, mutant M9, runs=12 duration=30s seed=100
+run 1/12 real seed 100: Ok ops=452 retried=36 kills=9 (leader 1) link faults=2 reconfigs=0 configs=0 checker=1.3ms load=55.28 52.33 49.52 
+run 2/12 real seed 101: Ok ops=405 retried=48 kills=15 (leader 2) link faults=2 reconfigs=0 configs=0 checker=0.3ms load=51.05 51.41 49.30 
+run 3/12 real seed 102: Ok ops=390 retried=48 kills=9 (leader 2) link faults=3 reconfigs=0 configs=0 checker=0.5ms load=49.09 50.88 49.19 
+run 4/12 real seed 103: Ok ops=380 retried=34 kills=8 (leader 2) link faults=4 reconfigs=0 configs=0 checker=0.2ms load=53.57 51.76 49.53 
+run 5/12 real seed 104: Ok ops=445 retried=39 kills=4 (leader 3) link faults=3 reconfigs=0 configs=0 checker=0.3ms load=50.27 50.86 49.30 
+run 6/12 real seed 105: Illegal ops=402 retried=41 kills=8 (leader 1) link faults=2 reconfigs=0 configs=0 checker=1.2ms load=55.16 51.80 49.65 history written to data/chaos_mut/fail/real_run6_seed105.json
+run 7/12 real seed 106: Ok ops=250 retried=46 kills=21 (leader 1) link faults=3 reconfigs=0 configs=0 checker=0.1ms load=46.76 50.09 49.15 
+run 8/12 real seed 107: Ok ops=465 retried=47 kills=6 (leader 1) link faults=3 reconfigs=0 configs=0 checker=0.3ms load=50.11 50.50 49.32 
+run 9/12 real seed 108: Ok ops=489 retried=29 kills=2 (leader 1) link faults=5 reconfigs=0 configs=0 checker=0.7ms load=56.37 52.03 49.87 
+run 10/12 real seed 109: Ok ops=464 retried=45 kills=6 (leader 2) link faults=2 reconfigs=0 configs=0 checker=0.3ms load=56.25 52.40 50.06 
+run 11/12 real seed 110: Ok ops=383 retried=35 kills=13 (leader 0) link faults=3 reconfigs=0 configs=0 checker=0.4ms load=66.51 55.18 51.06 
+run 12/12 real seed 111: Ok ops=394 retried=32 kills=10 (leader 1) link faults=1 reconfigs=0 configs=0 checker=0.3ms load=66.31 56.24 51.55 
+11 of 12 runs Ok
