@@ -26,6 +26,11 @@ var Profiles = []Profile{Calm, Lossy, Partitions, Crashes, Chaos, Figure8}
 // reconnected; it must catch up through InstallSnapshot.
 const Catchup Profile = "catchup"
 
+// Disrupt is the scripted experiment E9 (Raft runs only): one follower is cut
+// off for 10 s and reconnected; the result is how much its inflated term
+// disturbs the healthy leader (no PreVote in this implementation).
+const Disrupt Profile = "disrupt"
+
 // KVProfiles are the profiles of the KV runs: the six of the safety suite plus Catchup.
 var KVProfiles = []Profile{Calm, Lossy, Partitions, Crashes, Chaos, Figure8, Catchup}
 
@@ -111,6 +116,11 @@ type Stats struct {
 	Migrations int // distinct (config, shard) installs in a sharded run
 	Configs    int // configurations the controller created
 	Reconfigs  int // Join/Leave/Move operations completed by the driver
+
+	DisruptRan           int // 1 if the E9 scenario ran to its measurement
+	DisruptVictimTerms   int // terms the cut-off follower climbed while isolated
+	DisruptTermBump      int // highest term 5 s after the heal minus the term before the cut
+	DisruptLeaderChanged int // 1 if the node leading 5 s after the heal is not the one before the cut
 
 	CatchupRan       int // 1 if the catch-up scenario ran: every other node had compacted past the cut-off follower
 	CatchupInstalled int // snapshots the cut-off follower installed
