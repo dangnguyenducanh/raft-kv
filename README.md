@@ -1,12 +1,71 @@
 # raft-kv
 
+A sharded, linearizable key-value store on a Raft implementation I wrote from the paper in Go, with a deterministic fault-injecting simulator and Porcupine checks to find out whether it is correct.
+
+## 1. Project Introduction
+
 A sharded, linearizable key-value store on a Raft implementation I wrote from the paper (Go), together with the test machinery I used to find out whether it is correct: a deterministic fault-injecting simulator, invariant checkers that watch the Raft safety properties on every event, Porcupine on every client history, deliberately broken variants ("mutants") to show the tests notice real bugs, and real-process chaos runs with `kill -9` and cut links.
+
+I built it to find out, with evidence, whether a Raft implementation I wrote from the paper is correct, and to see what that costs in throughput and latency. The problem is that a consensus implementation that passes a few happy-path tests says little about the interleavings of crashes, partitions and lost writes that break real ones, so most of the work is in the test machinery and in planting bugs to check that it notices them.
+
+Headline result: across **5,740** Porcupine-checked client histories (5,700 simulated, 40 in real processes with `kill -9` and cut links) I found no linearizability violation, and the test suite catches 12 of 12 planted bugs. On a 5-process localhost cluster with fsync the headline latency was not stable (see Performance in section 2), so I report it with its spread rather than as one figure.
+
+## 2. Project Overview, Features and Results
+
+### Features
+
+- Raft from Figure 2 of the paper (leader election, log replication, log compaction, InstallSnapshot), as a deterministic state machine with no goroutines, clock or global random generator.
+- A replicated key-value service with exactly-once client sessions, and a sharded layer: a controller group, shard groups, and pull-based shard migration.
+- A deterministic fault-injecting simulator (one seed determines everything) with invariant checkers that watch the Raft safety properties on every event.
+- Porcupine linearizability checks on every client history, in the simulator and in real processes.
+- Deliberately broken variants ("mutants") to show the tests notice real bugs.
+- Real-process chaos runs with `kill -9` and cut links, a benchmark and failover load generator, and an adapter for Maelstrom's lin-kv workload.
+
+### Architecture
+
+```mermaid
+flowchart TB
+  C["Clerk / ShardClerk<br/>(client id, seq; retries with the same id)"] -->|"Request"| H
+  subgraph H["replica process (cmd/kvserver) or simulated node"]
+    direction TB
+    SVC["service: kv / shardctrler / shardkv<br/>state machine + session table"]
+    RSM["rsm: pending-request table, applier,<br/>snapshot trigger"]
+    RAFT["raft core: Tick / Step / Propose / Compact / Ready<br/>pure state machine, no goroutines, no clock"]
+    ST["storage: WAL + snapshot file (disk)<br/>or simstore (simulator)"]
+    TR["transport: grpcnet (production)<br/>simnet (simulator), faulty wrapper"]
+    SVC --> RSM --> RAFT
+    RAFT -->|"buffered writes, one Sync per batch"| ST
+    RAFT -->|"messages released after Sync"| TR
+  end
+  TR <-->|"Raft envelopes, shard fetch / delete"| P["other replicas and groups"]
+  CTRL["controller group (own Raft group):<br/>configurations, Join / Leave / Move / Query"] -.->|"poll, QUERY_LOCAL"| SVC
+  SIM["internal/sim: virtual clock, seeded faults,<br/>invariant checkers, Porcupine"] -.->|"drives the same code"| H
+  HOST["internal/host: mailbox goroutine, real ticker, gRPC,<br/>Admin service for cut links"] -.->|"drives the same code"| H
+```
+
+The Raft core is a state machine that something else drives: `Tick`, `Step`, `Propose`, `Compact`, `Ready`, `Advance`. It has no goroutines, no `time`, no `sync`, no global random generator (`scripts/lint_determinism.sh` enforces that), so the simulator runs the exact production code on a virtual clock and a seed replays bit for bit. `DESIGN.md` explains each piece, the persistence points and every place where I deviate from the paper.
+
+### Method
+
+**Raft.** Figure 2 of the paper, rule by rule: every handler carries a comment `Fig.2 <RPC> receiver impl. <n>` for the rule it implements. The easy-to-get-wrong points are in `DESIGN.md`: truncate only on a real conflict (a duplicated message must not erase newer entries), `commitIndex = min(leaderCommit, index of the last new entry)`, a no-op at election, commit by counting only entries of the current term (Figure 8), the log-up-to-date comparison in votes. Persistent state is buffered by the handlers and made durable by one `Sync` in `Ready()`, before any message that depends on it is released; many proposals share one fsync. InstallSnapshot is one message (a deviation from Figure 13 that I list as a limit).
+
+**Storage.** An own write-ahead log with CRC-32C framed records, torn-tail recovery and an atomically replaced snapshot file; a fuzz test feeds it arbitrary and bit-flipped bytes. The simulator's store knows which writes were pending, in flight or durable, so a simulated crash loses unsynced data and can tear the last record.
+
+**Simulator.** One seed determines everything: network latency, loss, duplication, partitions, crashes, power loss, pauses, clock skew and the client workload, with independent random streams per purpose so that adding a draw in one place does not shift the others. Six fault profiles (`calm`, `lossy`, `partitions`, `crashes`, `chaos` and a scripted `figure8`), 3 or 5 nodes by seed parity. Checkers run after every event: election safety, leader append-only, log matching, leader completeness against a ledger of committed entries, state machine safety, monotonicity, durability of acknowledged writes and votes across crashes, liveness. A failing seed writes a reproduce command; every past failure is in `testdata/regress_seeds.json` and replayed by every test run.
+
+**Linearizability.** Clients record (call time, return time, input, output) of every operation, a retry being part of one operation. Porcupine checks the history against a sequential KV specification (Get, Put, Append, CAS with a "key exists" bit), partitioned by key. Reads go through the Raft log, so a Get is ordered with the writes and needs no lease; mutant M9 shows what a shortcut would look like.
+
+**Exactly-once.** Each client has an id and a sequence number; the replicated state machine keeps `(last seq, last reply)` per client, inside the snapshot. A retry after a timeout, a duplicated message or a leader change is applied once. Mutant M7 removes the check and Porcupine rejects the history within 2 runs.
+
+**Sharding.** 16 shards, `fnv32a(key) % 16`. The configuration lives in a state machine on its own Raft group; `Rebalance` is deterministic, balanced and moves the minimum number of shards (checked against a brute force on 10,000 random sequences). A group changes configuration one number at a time and migrates shards by pull: `Pulling`, `BePulling`, `GCing`, each transition a log entry. The session table is per shard and travels with it, so a request that ran at the old owner and is retried at the new one is not executed twice (mutant M10).
+
+**Real processes.** `internal/host` wraps the same `replica.Replica` in a mailbox goroutine with a real ticker and gRPC. `cmd/chaos` starts replicas, kills them with SIGKILL, cuts links through an Admin service, runs clients and checks the history with Porcupine. `cmd/bench` is the load generator (closed loop, open loop, failover timer). `cmd/maelstrom-node` is an adapter that lets Maelstrom's lin-kv workload run against the same replica.
+
+### Results
 
 Everything below was measured on one shared host (24 cores, load average 27 to 102 from other users during the runs) with my processes pinned to three cores. Every number is computed from a file under `results/` by `scripts/render_readme.py` (this README is generated from `docs/README.tmpl.md`; `results/summary.txt` lists every value), and the command that writes each file is named next to the number.
 
-## Results
-
-### Correctness
+#### Correctness
 
 | suite | environment | nodes | runs | faults | result | notes |
 |---|---|---|---|---|---|---|
@@ -24,7 +83,7 @@ Everything below was measured on one shared host (24 cores, load average 27 to 1
 Sum of Porcupine-checked histories that came back `Ok`: **5,740** (5,700 simulated, 40 in real processes), no `Illegal`, no `Unknown`. The Maelstrom runs are separate.
 Machine: shared 24-core host, work pinned to cores 0-2, go1.27.5 linux/amd64. Commands: `RAFTKV_SEEDS=3000 RAFTKV_KV_SEEDS=300 RAFTKV_CATCHUP_SEEDS=300 RAFTKV_SHARD_SEEDS=300 scripts/run_tests_full.sh` (writes `results/safety.csv`, `linearizability.csv`, `snapshot_catchup.csv`, `sharded_linearizability.csv`, `migration_noloss.csv`, `prevote_disruption.csv`, `mutants.csv`), `scripts/run_chaos.sh` (`real_linearizability.csv`, `sharded_real_linearizability.csv`), `scripts/run_maelstrom.sh` (`maelstrom.csv`), `scripts/run_fuzz.sh` (`wal_fuzz.txt`). Date: 2026-12-10.
 
-### Would the tests notice a real bug? Mutants
+#### Would the tests notice a real bug? Mutants
 
 Each mutant is a build (`-tags mutants`) that breaks one rule on purpose. The test suite has to fail on it within 500 seeds. M11 and M12 are mutants I added for the sharding layer.
 
@@ -47,7 +106,7 @@ Command: `go test -tags mutants ./internal/sim -run TestMutantsDetected -v` (als
 
 The same question for the real-process runner: I built `kvserver` with mutant M9 (a Get is answered from the leader's local map) and ran the chaos pipeline for 12 runs of 30 s. 1 of them produced an `Illegal` history (the first was run 6). A simulated run catches M9 within 10 runs; a single real run is a much weaker detector, which is why the real runs are a complement to the simulator and not a replacement. Command `scripts/run_chaos_mutant.sh`, files `results/real_mutant_m9.csv` and `results/real_mutant_m9.txt`.
 
-### Performance
+#### Performance
 
 **Headline, as defined before I measured:** 5 replica processes of one group, `--fsync=sync`, 128-byte values, 10,000 uniformly random keys, 90 % Put / 10 % Get, localhost gRPC, open loop at 70 % of the closed-loop peak with latency taken from the intended send time (no coordinated omission). The peak was 5,233 ops/s, so I offered 3,663 ops/s: the cluster delivered **3,661 ops/s** (3,647 to 3,666 over 3 repetitions) at a **p99 of 1,356 ms** (1,029 to 2,667; p50 164.9 ms).
 
@@ -102,7 +161,7 @@ All rows and repetitions: `results/bench.csv`; summary of every point: `results/
 
 ![throughput and p99 latency](results/throughput_latency.png)
 
-### Leader failover
+#### Leader failover
 
 Time from `kill -9` of the leader to the first committed write: one prober doing Puts, 200 ms per attempt, counting only requests sent after the kill. Half of the kills happen with 16 closed-loop writers running. 20 kills per configuration (80 in total).
 
@@ -125,57 +184,11 @@ With the default election timeout of 300-600 ms the median failover is 499 ms on
 
 ![failover](results/failover.png)
 
-### What a missing PreVote costs (experiment E9)
+#### What a missing PreVote costs (experiment E9)
 
 I did not build PreVote or CheckQuorum. In the simulator I cut one follower off for 10 s and reconnect it (200 seeds, 3 and 5 nodes): it climbed a median of 22.0 terms while isolated, the term of the cluster was raised in 200 of 200 runs (median +24.0), and the node that had been leading was replaced in 111 of 200 runs. All safety checks stayed green; the price is availability, not correctness. Command `RAFTKV_DISRUPT_SEEDS=200 RAFTKV_WRITE_RESULTS=1 go test ./internal/sim -run TestPreVoteDisruption` (also in `scripts/run_tests_full.sh`), file `results/prevote_disruption.csv`.
 
-## What I would claim, and what I would not
-
-- Every client history that the simulator or the real-process runner produced was linearizable under my Porcupine model, and Maelstrom's independent checker agreed on its runs. That says the tests did not find a violation; it is not a proof. The simulator is a model of the network and the disks, and the real runs only cut links in the application and kill processes (the OS keeps the page cache), so lost-unsynced-write bugs are covered by the simulator alone.
-- The mutants show the checkers are not blind: 12 of 12 were caught, but one of them (M8) needed 684 runs and is rarely reached by the end-to-end tests (see "What didn't work").
-- The performance numbers are for a localhost cluster on a shared machine, dominated by the fsync latency of a disk other people are using. They are good for comparing configurations against each other (3 against 5 nodes, fsync against none), not as absolute capacity figures.
-
-## Architecture
-
-```mermaid
-flowchart TB
-  C["Clerk / ShardClerk<br/>(client id, seq; retries with the same id)"] -->|"Request"| H
-  subgraph H["replica process (cmd/kvserver) or simulated node"]
-    direction TB
-    SVC["service: kv / shardctrler / shardkv<br/>state machine + session table"]
-    RSM["rsm: pending-request table, applier,<br/>snapshot trigger"]
-    RAFT["raft core: Tick / Step / Propose / Compact / Ready<br/>pure state machine, no goroutines, no clock"]
-    ST["storage: WAL + snapshot file (disk)<br/>or simstore (simulator)"]
-    TR["transport: grpcnet (production)<br/>simnet (simulator), faulty wrapper"]
-    SVC --> RSM --> RAFT
-    RAFT -->|"buffered writes, one Sync per batch"| ST
-    RAFT -->|"messages released after Sync"| TR
-  end
-  TR <-->|"Raft envelopes, shard fetch / delete"| P["other replicas and groups"]
-  CTRL["controller group (own Raft group):<br/>configurations, Join / Leave / Move / Query"] -.->|"poll, QUERY_LOCAL"| SVC
-  SIM["internal/sim: virtual clock, seeded faults,<br/>invariant checkers, Porcupine"] -.->|"drives the same code"| H
-  HOST["internal/host: mailbox goroutine, real ticker, gRPC,<br/>Admin service for cut links"] -.->|"drives the same code"| H
-```
-
-The Raft core is a state machine that something else drives: `Tick`, `Step`, `Propose`, `Compact`, `Ready`, `Advance`. It has no goroutines, no `time`, no `sync`, no global random generator (`scripts/lint_determinism.sh` enforces that), so the simulator runs the exact production code on a virtual clock and a seed replays bit for bit. `DESIGN.md` explains each piece, the persistence points and every place where I deviate from the paper.
-
-## Method
-
-**Raft.** Figure 2 of the paper, rule by rule: every handler carries a comment `Fig.2 <RPC> receiver impl. <n>` for the rule it implements. The easy-to-get-wrong points are in `DESIGN.md`: truncate only on a real conflict (a duplicated message must not erase newer entries), `commitIndex = min(leaderCommit, index of the last new entry)`, a no-op at election, commit by counting only entries of the current term (Figure 8), the log-up-to-date comparison in votes. Persistent state is buffered by the handlers and made durable by one `Sync` in `Ready()`, before any message that depends on it is released; many proposals share one fsync. InstallSnapshot is one message (a deviation from Figure 13 that I list as a limit).
-
-**Storage.** An own write-ahead log with CRC-32C framed records, torn-tail recovery and an atomically replaced snapshot file; a fuzz test feeds it arbitrary and bit-flipped bytes. The simulator's store knows which writes were pending, in flight or durable, so a simulated crash loses unsynced data and can tear the last record.
-
-**Simulator.** One seed determines everything: network latency, loss, duplication, partitions, crashes, power loss, pauses, clock skew and the client workload, with independent random streams per purpose so that adding a draw in one place does not shift the others. Six fault profiles (`calm`, `lossy`, `partitions`, `crashes`, `chaos` and a scripted `figure8`), 3 or 5 nodes by seed parity. Checkers run after every event: election safety, leader append-only, log matching, leader completeness against a ledger of committed entries, state machine safety, monotonicity, durability of acknowledged writes and votes across crashes, liveness. A failing seed writes a reproduce command; every past failure is in `testdata/regress_seeds.json` and replayed by every test run.
-
-**Linearizability.** Clients record (call time, return time, input, output) of every operation, a retry being part of one operation. Porcupine checks the history against a sequential KV specification (Get, Put, Append, CAS with a "key exists" bit), partitioned by key. Reads go through the Raft log, so a Get is ordered with the writes and needs no lease; mutant M9 shows what a shortcut would look like.
-
-**Exactly-once.** Each client has an id and a sequence number; the replicated state machine keeps `(last seq, last reply)` per client, inside the snapshot. A retry after a timeout, a duplicated message or a leader change is applied once. Mutant M7 removes the check and Porcupine rejects the history within 2 runs.
-
-**Sharding.** 16 shards, `fnv32a(key) % 16`. The configuration lives in a state machine on its own Raft group; `Rebalance` is deterministic, balanced and moves the minimum number of shards (checked against a brute force on 10,000 random sequences). A group changes configuration one number at a time and migrates shards by pull: `Pulling`, `BePulling`, `GCing`, each transition a log entry. The session table is per shard and travels with it, so a request that ran at the old owner and is retried at the new one is not executed twice (mutant M10).
-
-**Real processes.** `internal/host` wraps the same `replica.Replica` in a mailbox goroutine with a real ticker and gRPC. `cmd/chaos` starts replicas, kills them with SIGKILL, cuts links through an Admin service, runs clients and checks the history with Porcupine. `cmd/bench` is the load generator (closed loop, open loop, failover timer). `cmd/maelstrom-node` is an adapter that lets Maelstrom's lin-kv workload run against the same replica.
-
-## A failure the harness found and I debugged
+### A failure the harness found and I debugged
 
 The single-group sweeps (3,000 seeds x 6 profiles per property) never produced it. The first run of the sharded simulator did: seed 264, `partitions` profile, own-key workload, 4 KiB snapshots. The run did not settle. It hit the budget of one million events at 9.5 s of virtual time, with 991,202 messages sent and only 74 client operations done in a group that was supposed to be serving traffic. On the fixed code the same seed finishes with 124,762 events, 79,633 messages and 418 operations (`scripts/run_failure_story.sh` replays both versions, output in `results/failure_story_seed264.txt`).
 
@@ -185,7 +198,17 @@ Root cause, by bisecting the Raft code: after every `Ready` the leader decides w
 
 A smaller one from the same step: the first version of the sharded group polled the controller with a log `Query` every 50 ms. My final convergence check noticed that the idle controller kept growing its log and its replicas never reached the same applied index. Configurations never change after creation, so polling now reads the replica's own copy (`QUERY_LOCAL`) without a log write.
 
-## What didn't work
+### Test strategy
+
+| layer | what | where |
+|---|---|---|
+| unit | every Raft handler: vote rules, truncate / no-truncate, Figure 8 commit rule, conflict hints, snapshots; KV, controller, shard state machine, clerks, Porcupine model (rejects stale reads, lost updates, double appends) | `internal/*/..._test.go` |
+| storage | torn tail at every byte offset, bit flip at every byte, crash at every step of the snapshot write and WAL rewrite, 100,000-operation load keeps the log bounded, fuzz | `internal/storage/...` |
+| property | rebalance: balanced, minimal, deterministic | `internal/shardctrler` |
+| simulation | safety checkers on every event, determinism (same seed, same trace hash), Porcupine on every history, catch-up, migration, mutants, regression seeds | `internal/sim` |
+| real processes | the same histories with `kill -9`, cut links and a real disk; Maelstrom as a second, independent checker | `cmd/chaos`, `cmd/maelstrom-node` |
+
+### What didn't work
 
 - **A mutant the random faults never found.** Mutant M3 (the leader commits an earlier-term entry by counting replicas, the bug of Figure 8) *survived* the five random fault profiles (`scripts/run_m3_random_only.sh`, `results/mutant_m3_random_only.txt`: "survived 500 seeds x 5 profiles"). The reason is that a new leader appends its no-op at once and sends it with the older entries, so followers acknowledge both together and the commit counts the no-op; Figure 8 needs the old entry acknowledged alone, a leader killed before its no-op leaves, and a second kill right after. Random faults almost never line that up. I added a sixth, scripted `figure8` profile that sets exactly that up; it catches M3 after 36 runs. Lesson: a green safety suite says nothing about a bug the faults cannot reach, and the only way I found to know is to plant the bug.
 - **A mutant the end-to-end tests rarely reach.** M8 (InstallSnapshot always discards the log suffix) is only detected by the invariant that checks Figure 13 rule 6 directly, after 684 runs (first at seed 98). The case it breaks, a follower that already holds entries beyond the snapshot receiving an InstallSnapshot, occurred in only 11 of the 2,100 KV runs with the 4 KiB threshold (column `snapshot_suffix_kept` of `results/linearizability.csv`). A linearizability check on the client side is a weak detector for a bug that needs a rare interleaving; the invariant and a unit test (`TestCompactAndInstallSnapshot`) are what catch it.
@@ -199,28 +222,35 @@ A smaller one from the same step: the first version of the sharded group polled 
 - **No PreVote.** A node that comes back from a partition bumps the term of a healthy cluster in 200 of 200 simulated runs (see E9). I measured it instead of fixing it.
 - **Maelstrom could only partition.** Version 0.2.4 has no kill nemesis, so my independent check does not exercise crashes. Another detail that mattered for the checker: when a follower forwards a request to the leader and leadership is lost after the proposal, the adapter answers with the indefinite error code 13 (the entry may still commit), not with a definite failure, because a "failed" answer for an operation that later takes effect would be a false statement to Maelstrom's checker.
 
-## Test strategy
+## 3. Tech Stack, APIs, and Other Resources
 
-| layer | what | where |
-|---|---|---|
-| unit | every Raft handler: vote rules, truncate / no-truncate, Figure 8 commit rule, conflict hints, snapshots; KV, controller, shard state machine, clerks, Porcupine model (rejects stale reads, lost updates, double appends) | `internal/*/..._test.go` |
-| storage | torn tail at every byte offset, bit flip at every byte, crash at every step of the snapshot write and WAL rewrite, 100,000-operation load keeps the log bounded, fuzz | `internal/storage/...` |
-| property | rebalance: balanced, minimal, deterministic | `internal/shardctrler` |
-| simulation | safety checkers on every event, determinism (same seed, same trace hash), Porcupine on every history, catch-up, migration, mutants, regression seeds | `internal/sim` |
-| real processes | the same histories with `kill -9`, cut links and a real disk; Maelstrom as a second, independent checker | `cmd/chaos`, `cmd/maelstrom-node` |
+- **Language:** Go 1.27 for the Raft core, services, simulator, runners and tools; Python for `scripts/make_plots.py`, `scripts/summarize_results.py` and `scripts/render_readme.py`; shell scripts for the runs.
+- **Libraries:** gRPC and Protocol Buffers for the transport and wire format (generated code is committed under `internal/pb/`); Porcupine (`github.com/anishathalye/porcupine`) for linearizability checking; matplotlib and pandas for tables and plots only (`scripts/requirements.txt`).
+- **Tools:** Maelstrom 0.2.4 (Jepsen's checker, needs Java 17, graphviz and gnuplot) as an independent check; `protoc` to regenerate the protobuf code (`scripts/gen_proto.sh`); Go's own fuzzing, race detector and `-tags mutants` build.
+- **External APIs and datasets:** none. There is no external dataset: every history comes from a seed, a workload generator or a chaos run, and the results are the files under `results/`.
+- **Prior work I credit:** Ongaro and Ousterhout, "In Search of an Understandable Consensus Algorithm" (Figure 2, Figure 8 and Figure 13 and the sections that `DESIGN.md` lists); Porcupine for the linearizability checker; Jepsen's Maelstrom for the independent check. `DESIGN.md` explains each piece and every place where I deviate from the paper.
 
-## Reproduce
+## 4. Getting Started: Setup and Running Instructions
 
-Needs Go 1.27 and, for plots, Python with matplotlib and pandas. Use three cores of a machine you can spare; the numbers in this README were taken on a loaded shared host, so expect different absolute values.
+Prerequisites: Go 1.27; for plots and the README, Python with matplotlib and pandas; for Maelstrom, Java 17. Use three cores of a machine you can spare; the numbers in this README were taken on a loaded shared host, so expect different absolute values.
+
+Build and run the tests (the quick run uses 25 safety seeds and 10 KV seeds):
 
 ```bash
 . scripts/env.sh                               # Go toolchain, GOMAXPROCS=3
-go test ./...                                  # quick run: 25 safety seeds, 10 KV seeds
+go build ./...
+go test ./...                                  # quick run
+go test -race ./internal/host ./internal/transport/...                     # race detector
+```
+
+Reproduce each result, with the files and commands named in section 2:
+
+```bash
+. scripts/env.sh                               # Go toolchain, GOMAXPROCS=3
 RAFTKV_SEEDS=3000 RAFTKV_KV_SEEDS=300 RAFTKV_CATCHUP_SEEDS=300 RAFTKV_SHARD_SEEDS=300 scripts/run_tests_full.sh
                                                # full sweep, results/*.csv, 10 to 25 minutes on 3 cores, depending on the host load
 RAFTKV_REPLAY=chaos:123 go test ./internal/sim -run TestReplay -v          # replay one seed
 go test -tags mutants ./internal/sim -run TestMutantsDetected -v           # the mutants
-go test -race ./internal/host ./internal/transport/...                     # race detector
 scripts/run_chaos.sh                           # 30 + 10 real-process runs, about 50 minutes
 scripts/run_chaos_mutant.sh                    # the same pipeline against mutant M9
 scripts/run_bench.sh                           # benchmarks and failover, about three hours
@@ -232,7 +262,34 @@ python scripts/render_readme.py                # this README, from docs/README.t
 scripts/run_local_cluster.sh sharded           # nine local processes to play with, then bin/kvctl
 ```
 
-## Limits
+## 5. How to Contribute and Report Issues
+
+Open issues and pull requests at https://github.com/dangnguyenducanh/raft-kv. Before a pull request, run the checks I run before every commit:
+
+```bash
+. scripts/env.sh
+test -z "$(gofmt -l .)"
+go vet ./...
+go vet -tags mutants ./...
+scripts/lint_determinism.sh
+go mod tidy
+go test ./...
+go test -race ./internal/host ./internal/transport/...
+```
+
+Numbers in this README come from `results/` through `docs/README.tmpl.md`: edit the template, not `README.md`, and run `python scripts/render_readme.py`. A change to the Raft code should also pass the simulator sweeps (`scripts/run_tests_full.sh`) and the mutant test.
+
+## 6. Conclusion and License
+
+The project shows that a Raft implementation driven by a deterministic simulator, invariant checkers and Porcupine can be tested hard enough to find real bugs (the failure above, a mutant the random faults never reached), and that planting bugs is the way to learn what a green suite does not cover. Its limits are below.
+
+### What I would claim, and what I would not
+
+- Every client history that the simulator or the real-process runner produced was linearizable under my Porcupine model, and Maelstrom's independent checker agreed on its runs. That says the tests did not find a violation; it is not a proof. The simulator is a model of the network and the disks, and the real runs only cut links in the application and kill processes (the OS keeps the page cache), so lost-unsynced-write bugs are covered by the simulator alone.
+- The mutants show the checkers are not blind: 12 of 12 were caught, but one of them (M8) needed 684 runs and is rarely reached by the end-to-end tests (see "What didn't work").
+- The performance numbers are for a localhost cluster on a shared machine, dominated by the fsync latency of a disk other people are using. They are good for comparing configurations against each other (3 against 5 nodes, fsync against none), not as absolute capacity figures.
+
+### Limits
 
 - Membership is fixed: no joint consensus, no learners. No PreVote, no CheckQuorum (cost measured above).
 - Reads go through the log: a read costs the same as a write. No ReadIndex, no leases.
@@ -243,3 +300,11 @@ scripts/run_local_cluster.sh sharded           # nine local processes to play wi
 - Only histories in which every operation returned are checked (a client that cannot finish is a liveness failure). There are no pending operations in the Porcupine input.
 - Maelstrom 0.2.4 only has the `partition` nemesis, so the independent check does not kill processes.
 - Benchmarks: one machine, shared with other users, three pinned cores for servers and load generator together, and a disk that other users write to as well (fsync median between 3.6 and 30.0 ms across the probes taken before each cluster start).
+
+### Next steps
+
+ReadIndex or leases for reads, PreVote and CheckQuorum, chunked InstallSnapshot, and membership changes are the things I did not build and would build next; the measurements above say what the first two would change.
+
+### License
+
+MIT, see `LICENSE`. Porcupine, gRPC, Protocol Buffers and Maelstrom are third-party code and tools and keep their own licences.

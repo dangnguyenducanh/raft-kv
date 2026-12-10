@@ -4,19 +4,17 @@ A sharded, linearizable key-value store on my own Raft implementation in Go, tes
 
 This file is the contract the build agents follow. If the code and this file disagree, fix one of them in the same commit and note it in PROGRESS.md "Decisions".
 
-Contents: 1 Goal and interview story, 2 Decisions, 3 Architecture, 4 Data, targets and tools, 5 Method, 6 Repo layout, 7 Milestones, 8 Measurement plan for the CV bullet, 9 Experiments, results table, key plot, 10 Resource plan, 11 Risks, 12 Build steps.
+Contents: 1 Goal and design walkthrough, 2 Decisions, 3 Architecture, 4 Data, targets and tools, 5 Method, 6 Repo layout, 7 Milestones, 8 Measurement plan for the headline numbers, 9 Experiments, results table, key plot, 10 Resource plan, 11 Risks, 12 Build steps.
 
 ---
 
-## 1. Goal and interview story
+## 1. Goal and design walkthrough
 
-**Target CV bullet (placeholders stay unfilled until measured):**
-
-> Built a sharded, linearizable key-value store on my own Raft implementation in Go (leader election, log compaction, snapshots); passed Porcupine linearizability checks across [N] randomized runs with partitions and crashes; [X] ops/s at p99 [Y] ms on a 5-node cluster.
+**Headline numbers (placeholders stay unfilled until measured):** [N] randomized runs with partitions and crashes that Porcupine checks as linearizable; [X] ops/s at p99 [Y] ms on a 5-node cluster. Section 8 says how each is measured.
 
 **Goal.** Build Raft from the paper (Figure 2 plus snapshots), put a replicated KV service and a sharded layer on it, and prove it holds up when the network and the machines misbehave. The proof is the point: a deterministic simulator that replays any failing seed bit-for-bit, invariant checkers that watch the Raft safety properties on every event, Porcupine on every client history, and *mutants* (deliberately broken variants) that show the tests would notice real bugs.
 
-**Interview story (what I must be able to explain line by line):**
+**Design walkthrough (what I must be able to explain line by line):**
 1. Raft core as a pure, single-threaded state machine (`Tick`, `Step`, `Propose`, `Ready`): no goroutines, no clock, no I/O except a `Storage` interface. Why: the same code runs under a virtual clock in the simulator and under real goroutines/gRPC in production.
 2. Every Figure 2 rule is a numbered comment at the handler that implements it.
 3. Persist-before-respond: the leader and followers only release messages after `Storage.Sync()`; group commit makes one fsync cover a whole batch.
@@ -292,21 +290,21 @@ Every milestone ends with a commit (Conventional Commits, no trailers). "Full su
 
 ---
 
-## 8. Measurement plan for the CV bullet placeholders
+## 8. Measurement plan for the headline numbers
 
 **[N] = number of randomized runs whose Porcupine check returned `Ok`.**
 - Source: `results/linearizability.csv` (one row per run: kind `sim|real|sharded-sim|sharded-real`, seed, profile, nodes, ops, keys, checker result, checker ms) written by `go test` (`TestLinearizableKV`, `TestShardedLinearizable`) and `cmd/chaos`.
-- Count only `Ok`. Report `N_sim` and `N_real` separately in the README and use their sum in the bullet only if the bullet names both ("... across N randomized simulated and real-process runs"). `Unknown` runs are listed, never counted. Any `Illegal` in the final committed run means the bullet cannot claim a pass: fix the bug or reword.
+- Count only `Ok`. Report `N_sim` and `N_real` separately in the README and use their sum in the headline only if the headline names both ("... across N randomized simulated and real-process runs"). `Unknown` runs are listed, never counted. Any `Illegal` in the final committed run means the bullet cannot claim a pass: fix the bug or reword.
 - Command: `RAFTKV_SEEDS=<S> go test ./internal/sim/... -run 'Linearizable' -count=1` and `scripts/run_chaos.sh`. Target: N_sim >= 1000 (cheap) plus 300 sharded; N_real >= 30 plus 10 sharded.
 
 **[X] ops/s and [Y] ms p99 on a 5-node cluster.**
 - Fixed headline definition, decided now, before any result: 5 replica processes of one group, **`--fsync=sync`**, 128-byte values, 10 000 uniformly random keys, **write-heavy mix (90 % Put, 10 % Get)**, localhost gRPC, servers pinned to cores 0-1 and the load generator to core 2.
 - Step 1 (peak): closed-loop sweep over client concurrency {1, 4, 16, 64, 256}, 5 s warm-up + 30 s measure per point, 3 repetitions interleaved across configurations; peak throughput = best point's median.
 - Step 2 (headline latency): open-loop run at a fixed arrival rate equal to 70 % of the peak, latency measured from the *intended* send time (so a stall is not hidden by coordinated omission), 60 s, 3 repetitions. **[X] = achieved throughput of that run (median), [Y] = its p99 latency** (median of the repetitions; range reported).
-- The bullet is reworded to state the conditions ("on a 5-process localhost cluster, durable fsync, write-heavy mix, 70 % of peak load"); if the read-heavy or no-fsync numbers are better they are reported in the table but are not the headline. If the host load average makes runs unstable (relative spread of p99 across repetitions > 50 %), say so and report the median with the full range rather than the best run.
+- The headline is worded to state the conditions ("on a 5-process localhost cluster, durable fsync, write-heavy mix, 70 % of peak load"); if the read-heavy or no-fsync numbers are better they are reported in the table but are not the headline. If the host load average makes runs unstable (relative spread of p99 across repetitions > 50 %), say so and report the median with the full range rather than the best run.
 - Command: `scripts/run_bench.sh` -> `results/bench.csv`; the headline row is flagged `headline=1`.
 
-**Other claims in the bullet.** "log compaction, snapshots" -> M4 checks and the counter of `InstallSnapshot` events in `results/safety.csv`. "Sharded" -> M5 checks and migration counter. "Leader election" -> E1/E7 results.
+**Other claims in the headline.** "log compaction, snapshots" -> M4 checks and the counter of `InstallSnapshot` events in `results/safety.csv`. "Sharded" -> M5 checks and migration counter. "Leader election" -> E1/E7 results.
 
 **Reword rules if a placeholder cannot be measured:** no result file -> drop the clause; `Unknown` or timeout-heavy checks -> report the checked subset only; no real-process Porcupine runs -> say "simulated" explicitly; performance unstable -> give a range with the load average instead of a single figure.
 
@@ -393,6 +391,6 @@ Each step: work on `main`, commit per milestone, update PROGRESS.md at the end (
 **Acceptance.** M5 checks (rebalance property test 10000 sequences; >= 300 sharded Porcupine-`Ok` histories; migration counter >= 1 in >= 90 % of runs; no double-serving checker; M10 detected) or the stated fallback; M6(a) real-process chaos: >= 30 runs (+ >= 10 sharded) all `Ok`; `go test -race` on host/transport packages clean where the race detector builds. Commits per milestone.
 
 ### Step 4: Benchmarks, optional extras, README (M6 benchmarks + M7 + M8)
-**Goal.** Numbers for the CV bullet, plots, and the finished repo.
-**Work.** `cmd/bench` (closed-loop and open-loop, exact percentiles, failover timer), `scripts/run_bench.sh`, E6/E7 runs with system info and load average, `scripts/make_plots.py`; optional E8 (ReadIndex), E9 (PreVote disruption), M7 Maelstrom (if easy); README (all items in M8), `DESIGN.md` final, PROGRESS.md final with the CV bullet filled only with measured values and reworded where unsupported, final full-suite run and `results/` summaries committed; confirm `docker ps --filter name=raft-kv` empty and no background jobs left.
+**Goal.** Numbers for the headline claim, plots, and the finished repo.
+**Work.** `cmd/bench` (closed-loop and open-loop, exact percentiles, failover timer), `scripts/run_bench.sh`, E6/E7 runs with system info and load average, `scripts/make_plots.py`; optional E8 (ReadIndex), E9 (PreVote disruption), M7 Maelstrom (if easy); README (all items in M8), `DESIGN.md` final, PROGRESS.md final with the the headline numbers filled only with measured values and reworded where unsupported, final full-suite run and `results/` summaries committed; confirm `docker ps --filter name=raft-kv` empty and no background jobs left.
 **Acceptance.** `results/bench.csv`, `failover.csv`, `system.txt`, `throughput_latency.png`, `failover.png` exist and are produced by committed scripts; headline [X]/[Y] computed per section 8 with the conditions stated; every README number traceable to a results file with its command; README has the results table first, Mermaid diagram, key plot, method, one real failure story, "What didn't work" with numbers, reproduce steps, limits; `git status` clean; final commit `docs: finish README and results`.
