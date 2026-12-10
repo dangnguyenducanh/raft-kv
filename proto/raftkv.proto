@@ -1,0 +1,134 @@
+// Wire format shared by every transport (grpc, simulated network).
+// Field names follow the Raft paper (Figure 2, Figure 13) where they exist.
+syntax = "proto3";
+
+package raftkv;
+
+option go_package = "github.com/dangnguyenducanh/raft-kv/internal/pb";
+
+enum EntryType {
+  ENTRY_NOOP = 0;    // appended by a new leader (Figure 8, section 5.4.2)
+  ENTRY_COMMAND = 1; // opaque command for the state machine
+}
+
+message Entry {
+  uint64 index = 1;
+  uint64 term = 2;
+  EntryType type = 3;
+  bytes data = 4;
+}
+
+enum MsgType {
+  MSG_NONE = 0;
+  REQUEST_VOTE = 1;
+  VOTE_RESP = 2;
+  APPEND = 3;
+  APPEND_RESP = 4;
+  INSTALL_SNAPSHOT = 5;
+  INSTALL_SNAPSHOT_RESP = 6;
+}
+
+// One struct for all Raft RPCs; unused fields stay zero.
+message Message {
+  MsgType type = 1;
+  uint64 from = 2;
+  uint64 to = 3;
+  uint64 term = 4;
+  // AppendEntries (Fig.2)
+  uint64 prev_log_index = 5;
+  uint64 prev_log_term = 6;
+  repeated Entry entries = 7;
+  uint64 leader_commit = 8;
+  // responses
+  bool success = 9;
+  uint64 match_index = 10;
+  uint64 conflict_index = 11;
+  uint64 conflict_term = 12;
+  // RequestVote (Fig.2)
+  uint64 last_log_index = 13;
+  uint64 last_log_term = 14;
+  bool vote_granted = 15;
+  // InstallSnapshot (Fig.13, single chunk)
+  uint64 snap_index = 16;
+  uint64 snap_term = 17;
+  bytes snap_data = 18;
+}
+
+enum Err {
+  OK = 0;
+  NOT_LEADER = 1;
+  WRONG_GROUP = 2;
+  NOT_READY = 3;
+  NO_KEY = 4;
+  CAS_FAILED = 5;
+  TIMEOUT = 6;
+}
+
+enum OpType {
+  OP_GET = 0;
+  OP_PUT = 1;
+  OP_APPEND = 2;
+  OP_CAS = 3;
+}
+
+message Request {
+  uint64 client_id = 1;
+  uint64 seq = 2;
+  OpType op = 3;
+  string key = 4;
+  string value = 5;
+  string expect = 6;
+  bool create = 7;
+}
+
+message Response {
+  Err err = 1;
+  string value = 2;
+  bool found = 3;
+  uint64 leader_hint = 4;
+}
+
+// Shard migration messages (used from step 3 on).
+message FetchShard {
+  uint64 cfg_num = 1;
+  uint32 shard = 2;
+}
+
+message FetchShardResp {
+  Err err = 1;
+  uint64 cfg_num = 2;
+  uint32 shard = 3;
+  bytes data = 4;     // encoded key/value map of the shard
+  bytes sessions = 5; // encoded session table of the shard
+}
+
+message DeleteShard {
+  uint64 cfg_num = 1;
+  uint32 shard = 2;
+}
+
+message DeleteShardResp {
+  Err err = 1;
+}
+
+message Envelope {
+  uint32 group = 1;
+  uint64 from = 2;
+  uint64 to = 3;
+  oneof body {
+    Message raft = 4;
+    FetchShard fetch_shard = 5;
+    FetchShardResp fetch_shard_resp = 6;
+    DeleteShard delete_shard = 7;
+    DeleteShardResp delete_shard_resp = 8;
+    Request client = 9;
+    Response client_resp = 10;
+  }
+}
+
+message Ack {}
+
+// Peer-to-peer replication stream: fire-and-forget Envelopes.
+service Raft {
+  rpc Stream(stream Envelope) returns (Ack);
+}

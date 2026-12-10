@@ -16,6 +16,7 @@ __pycache__/
 
 # downloaded external tools (protoc, maelstrom, its store/ output)
 tools/protoc/
+tools/bin/
 tools/maelstrom/
 store/
 
