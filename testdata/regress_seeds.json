@@ -1,1 +1,4 @@
-[]
+[
+  {"test": "TestLeaderCompleteness", "seed": 1076, "profile": "crashes", "note": "checker false positive: a node won an election of an old term late (vote responses queued during a pause) while newer terms had committed more entries; fixed by recording the commit term in the ledger"},
+  {"test": "TestLeaderCompleteness", "seed": 1363, "profile": "crashes", "note": "same as seed 1076, 3 nodes"}
+]

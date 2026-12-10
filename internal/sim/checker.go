@@ -14,6 +14,7 @@ type checker struct {
 
 	leaders      map[uint64]uint64  // term -> the leader seen in it
 	committed    map[uint64]entryID // index -> entry, recorded when first committed anywhere
+	commitTerm   map[uint64]uint64  // index -> term of the node that first saw it committed (the committing leader's term)
 	maxCommitted uint64
 	hashAt       map[uint64]uint64 // index -> state machine hash after applying it
 	lm           map[lmKey]uint64  // (index, term) -> hash of the log prefix ending there
@@ -39,7 +40,7 @@ type nodeChk struct {
 }
 
 func newChecker(s *Sim, n int) *checker {
-	c := &checker{s: s, leaders: map[uint64]uint64{}, committed: map[uint64]entryID{},
+	c := &checker{s: s, leaders: map[uint64]uint64{}, committed: map[uint64]entryID{}, commitTerm: map[uint64]uint64{},
 		hashAt: map[uint64]uint64{}, lm: map[lmKey]uint64{}}
 	for i := 0; i < n; i++ {
 		c.ns = append(c.ns, &nodeChk{})
@@ -135,7 +136,11 @@ func (c *checker) leaderCompleteness(n *node, st raft.Status) {
 	log := n.r.Log()
 	for idx := uint64(1); idx <= c.maxCommitted; idx++ {
 		want, ok := c.committed[idx]
-		if !ok {
+		// Leader Completeness covers leaders of terms *after* the entry was
+		// committed. A node can win an election of an old term late (its vote
+		// responses sat in its queue during a pause) while newer terms already
+		// committed more entries; it cannot commit anything itself, so skip those.
+		if !ok || c.commitTerm[idx] >= st.Term {
 			continue
 		}
 		switch {
@@ -230,11 +235,11 @@ func (c *checker) recordCommits(n *node, nc *nodeChk, st raft.Status) {
 			continue
 		}
 		e := log[idx-st.SnapIndex-1]
-		c.commit(n, idx, entryID{e.Term, entryDigest(e)})
+		c.commit(n, idx, entryID{e.Term, entryDigest(e)}, st.Term)
 	}
 }
 
-func (c *checker) commit(n *node, idx uint64, id entryID) {
+func (c *checker) commit(n *node, idx uint64, id entryID, term uint64) {
 	if prev, ok := c.committed[idx]; ok {
 		if prev != id {
 			c.s.violate("StateMachineSafety", "two different entries committed at index %d (terms %d and %d), seen at node %d", idx, prev.term, id.term, n.id)
@@ -242,6 +247,7 @@ func (c *checker) commit(n *node, idx uint64, id entryID) {
 		return
 	}
 	c.committed[idx] = id
+	c.commitTerm[idx] = term
 	if idx > c.maxCommitted {
 		c.maxCommitted = idx
 		c.s.stats.Commits = int(idx)
@@ -251,7 +257,7 @@ func (c *checker) commit(n *node, idx uint64, id entryID) {
 // onApply: the entry a node applies at index i is the committed entry of the
 // ledger, and the state machines agree after every applied entry.
 func (c *checker) onApply(n *node, e *pb.Entry) {
-	c.commit(n, e.Index, entryID{e.Term, entryDigest(e)})
+	c.commit(n, e.Index, entryID{e.Term, entryDigest(e)}, n.r.Status().Term)
 	if h, ok := c.hashAt[e.Index]; ok && h != n.appHash {
 		c.s.violate("StateMachineSafety", "node %d: state after applying index %d differs from another node's", n.id, e.Index)
 		return

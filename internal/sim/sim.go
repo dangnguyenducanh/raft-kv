@@ -137,6 +137,24 @@ func (s *Sim) violate(class, format string, args ...any) {
 	}
 }
 
+// stateDump describes every node (role, term, commit, log terms) for a failure report.
+func (s *Sim) stateDump() string {
+	var out string
+	for _, n := range s.nodes {
+		if !n.up {
+			out += fmt.Sprintf("n%d: DOWN, durable %+v\n", n.id, func() any { st, _ := n.store.Load(); return [3]uint64{st.Term, st.Snap.Index, uint64(len(st.Entries))} }())
+			continue
+		}
+		st := n.r.Status()
+		out += fmt.Sprintf("n%d: %s term=%d commit=%d applied=%d snap=%d last=%d log terms:", n.id, st.Role, st.Term, st.Commit, n.applied, st.SnapIndex, st.LastIndex)
+		for _, e := range n.r.Log() {
+			out += fmt.Sprintf(" %d:%d", e.Index, e.Term)
+		}
+		out += "\n"
+	}
+	return out
+}
+
 // TraceTail renders the last events before a failure.
 func (s *Sim) TraceTail() string {
 	var out string

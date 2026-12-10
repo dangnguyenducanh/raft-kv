@@ -104,7 +104,7 @@ func run(p Params) Result {
 	_ = c
 	res.Stats = s.stats
 	if s.fail != nil {
-		res.Trace = s.TraceTail()
+		res.Trace = s.stateDump() + "\n" + s.TraceTail()
 	}
 	return res
 }
