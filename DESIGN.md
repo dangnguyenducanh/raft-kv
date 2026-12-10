@@ -1,6 +1,6 @@
 # DESIGN
 
-How the Raft core works, what it persists and when, and where I deviate from the paper. This is the third version (core, storage, transports, simulator, KV service, snapshots, sharding, production host); the benchmarks are added by the last step.
+How the Raft core works, what it persists and when, and where I deviate from the paper. This is the final version: core, storage, transports, simulator, KV service, snapshots, sharding, production host, benchmark harness, Maelstrom adapter.
 
 Sources: Ongaro and Ousterhout, "In Search of an Understandable Consensus Algorithm" (USENIX ATC 2014, extended version raft.pdf), Figure 2 (rules), Figure 13 (InstallSnapshot), sections 5.1-5.4, 7, 8. Every handler in `internal/raft/raft.go` carries a comment `Fig.2 <RPC> receiver impl. <n>` for each rule it implements.
 
@@ -125,3 +125,20 @@ The multi-group simulator (`internal/sim/shardsim.go`) runs a controller group a
 `replica.Replica` is one replica of one group (Raft, rsm, one of three services, transport). `internal/host` runs one per OS process: one goroutine owns the replica; the ticker (10 ms), peer messages (gRPC streams, `grpcnet`), client requests (unary `Client.Do`) and admin calls all enter through a mailbox channel. The loop takes one event, drains up to 512 more, then runs `Ready`/`Release` until nothing is left: one fsync covers the whole batch. A failed fsync or a state machine that cannot apply a committed entry stops the process (fail-stop).
 
 `--admin` serves the `Admin` service (block a link in one or both directions, add delay, heal, status) through the `faulty` transport wrapper: real-process tests cut links without root. `kill -9` is a process crash, not a power loss; losing unsynced writes is only simulated.
+
+## 12. What I did not build, and what it costs (experiment E9)
+
+There is **no PreVote and no CheckQuorum**, and membership is fixed. The consequence is the textbook one. A follower that is cut off keeps timing out, and every timeout raises its term. When the link comes back its first message carries that high term, and the "all servers" rule of Figure 2 forces the healthy leader to step down, although nothing was wrong with it. `internal/sim/disrupt.go` measures it: one follower is cut off for 10 s, then reconnected, and 5 s later I compare the leader and its term with those before the cut. Over 200 seeds (`results/prevote_disruption.csv`) the isolated node climbed a median of 22 terms, the term of the cluster was raised in every run, and a different node was leading in 111 of 200. With PreVote the isolated node could not have won a pre-election and would not have raised its term. The runs stay safe (all checkers pass); the price is availability: one election's worth of unavailable time per rejoin.
+
+## 13. Benchmark harness (`cmd/bench`)
+
+Everything is measured on real processes: `kvserver` replicas pinned to two cores, the load generator pinned to a third, real WAL, real gRPC over localhost. Reads go through the Raft log (D8), so a Get costs a log entry and an fsync like a Put; the read-heavy mix is therefore not faster than the write-heavy one by design, and the "read-heavy" results say so.
+
+* **Closed loop**: N client goroutines, each with its own clerk (client id), each sends its next request when the last one returned. Warm-up 5 s, measured 30 s, latencies of all operations that completed in the window are kept and sorted (exact percentiles, nearest rank).
+* **Open loop**: operation `i` is due at `t0 + i / rate` whatever happened to the earlier ones and its latency is measured from that due time, so a stall delays and lengthens later operations instead of hiding them (coordinated omission). 2048 client goroutines issue the arrivals, so the client does not queue unless the arrival rate times the latency exceeds that.
+* **Failover**: a prober sends one Put at a time (same client id and sequence number until it succeeds, 200 ms per attempt, next replica after `NOT_LEADER` or a timeout). `kill -9` goes to the process group of the leader. The failover time is the completion time of the first success whose request was *sent after* the kill, minus the kill time: a request sent before the kill can only have been acknowledged by the old leader. Half the kills run with 16 closed-loop writers in the background.
+* **What it cannot show**: `kill -9` leaves the page cache intact, so it measures process failover, not recovery from power loss. Latency is dominated by the fsync of the shared disk (see `results/fsync_probe.txt`), which varies by an order of magnitude with what other users of the host do.
+
+## 14. Maelstrom adapter (`cmd/maelstrom-node`)
+
+Maelstrom drives nodes over JSON on stdin/stdout. The adapter runs the same `replica.Replica` as the production host; Raft envelopes travel as base64 protobuf inside messages of type `raft`. Maelstrom clients pick a random node, so a follower forwards the request to the leader it knows (`fwd`) and relays the answer (`fwd_resp`). Error codes matter to the checker: a request that was never proposed fails with the definite code 11; after a proposal a lost leadership is the indefinite code 13 (the entry may still commit under the next leader), because answering "failed" for an operation that later takes effect would be a false claim. Only the `partition` nemesis exists in Maelstrom 0.2.4.

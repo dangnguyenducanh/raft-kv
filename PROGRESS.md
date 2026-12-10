@@ -5,7 +5,7 @@
 - [x] Step 1: Raft core, storage, transports, simulator, safety tests (M1 + M2). Details below.
 - [x] Step 2: KV service, exactly-once, Porcupine, snapshots (M3 + M4). Details below.
 - [x] Step 3: Sharding and production runtime (M5 + M6 runtime/chaos). Details below.
-- [ ] Step 4: Benchmarks, optional extras, README (M6 benchmarks + M7 + M8)
+- [x] Step 4: benchmarks, E9, Maelstrom (M7), README (M6 benchmarks + M7 + M8). Details below.
 
 No background jobs, no containers running (checked at the end of step 1).
 
@@ -173,6 +173,65 @@ scripts/run_chaos.sh                       # 30 real runs + 10 sharded real runs
 scripts/run_local_cluster.sh sharded       # 9 real processes for hand testing; bin/kvctl --book data/local/book.txt --ctrl g100 ...
 ```
 
+## Step 4: benchmarks, E9, Maelstrom, README (M6 benchmarks + M7 + M8)
+
+### What was built
+| Item | Where | Output |
+|------|-------|--------|
+| Load generator | `cmd/bench` (closed loop, open loop from the intended send time, failover timer, fsync probe), `scripts/run_bench.sh` (stages `system closed open openlow opennone failover`), `scripts/make_plots.py` | `results/bench.csv`, `bench_summary.csv`, `bench_table.md`, `bench_table_short.md`, `headline.json`, `failover.csv`, `failover_summary.csv`, `failover_table.md`, `fsync_probe.txt`, `system.txt`, `throughput_latency.png`, `failover.png` |
+| E9 PreVote cost | `internal/sim/disrupt.go`, `TestPreVoteDisruption` | `results/prevote_disruption.csv` (200 seeds) |
+| M7 Maelstrom | `cmd/maelstrom-node`, `scripts/run_maelstrom.sh`, `scripts/maelstrom-node.sh` (Maelstrom 0.2.4, JDK 17, graphviz and gnuplot in the separate conda env `raft-kv-maelstrom`) | `results/maelstrom.csv`: 12 runs of 60 s, partition nemesis every 5 s, all `:valid? true` |
+| Extra evidence for the README | `scripts/run_chaos_mutant.sh`, `scripts/run_m3_random_only.sh`, `scripts/run_failure_story.sh`; `TestMigrationNoLoss` now writes `results/migration_noloss.csv` | `real_mutant_m9.csv/.txt`, `mutant_m3_random_only.txt`, `failure_story_seed264.txt`, `migration_noloss.csv` |
+| README | `docs/README.tmpl.md` + `scripts/render_readme.py` + `scripts/summarize_results.py` | `README.md`, `results/summary.txt` |
+
+### Measured results (step 4)
+Machine: Intel Core Ultra 9 285K (24 cores, shared with other users), Linux 6.8, Go 1.27.5; replicas on cores 0-1, load generator on core 2; host load average 38-101 during the benchmarks (`results/bench_summary.csv`), fsync probe median 3.6-30 ms (`results/fsync_probe.txt`).
+- **Closed loop** (`scripts/run_bench.sh`, 3 repetitions interleaved, 5 s warm-up + 30 s, 128 B values, 10,000 keys): peak write throughput with `--fsync=sync` 7,808 ops/s on 3 nodes and 5,233 on 5 (both at 1024 clients); without fsync 21,443 and 18,979. One client with fsync: 54 and 22 ops/s. Read-heavy peak (reads go through the log) 9,252 and 9,010 with fsync, ranges overlap the write-heavy ones. 1 KiB values at 64 clients, 5 nodes: 466 ops/s with fsync, 2,630 without.
+- **Headline** (5 nodes, sync, write-heavy, open loop at 70 % of the 5,233 ops/s peak = 3,663 ops/s offered): **3,661 ops/s (3,647-3,666) at p99 1,356 ms (1,029-2,667)**, p50 165 ms, 3 repetitions. **Unstable**: the p99 of the three runs spans 121 % of its median (SPEC limit 50 %) and the leader changed 7 times during them. Reported as measured, not as a latency claim.
+- **Extra open-loop runs** (not the headline, `openlow`/`opennone` stages): sync at 30 % of peak 1,569 ops/s, p50 114 ms, p99 990 ms (541-1,363); sync at 50 %: p99 832 ms (244-2,204); fsync=none at 30 % of its peak 5,693 ops/s, p50 2.1 ms, p99 66 ms (59-496); fsync=none at 70 %: p99 1,214 ms (876-1,389). So near saturation the tail is queueing (with or without fsync) and at moderate load the shared disk is what separates durable from non-durable.
+- **Noise**: 23 of 174 benchmark runs saw at least one leader change and 6 had failed requests (no answer within 5 s; not in the percentiles).
+- **Failover** (`failover.csv`, 20 kills per configuration, 80 in total, `kill -9` of the leader, first committed write of a request sent after the kill): election timeout 300-600 ms: median 499 ms on 3 nodes, 449 ms on 5; 150-300 ms: 282 ms and 237 ms. Kills after which the term rose by 1 (58): median 366 ms; by 2 or more (22): median 639 ms. All 7 kills slower than 800 ms needed two or more elections.
+- **E9** (`prevote_disruption.csv`): a follower cut off for 10 s climbs a median 22 terms; the cluster's term was raised in 200 of 200 runs; the leader was replaced in 111 of 200.
+- **Maelstrom** (`maelstrom.csv`): 12 of 12 runs valid, 12,625 completed operations, 716 indefinite (`info`) operations. Maelstrom 0.2.4 has no kill nemesis, so partitions only.
+- **Real mutant M9** (`results/real_mutant_m9.csv`): 1 of 12 real runs (30 s each) produced an `Illegal` history (run 6, seed 105; the earlier 6-run try in step 3 found the same seed).
+- **M3 without the scripted profile** (`results/mutant_m3_random_only.txt`): survived 500 seeds x 5 random profiles. **Seed 264** (`results/failure_story_seed264.txt`): old code 1,000,001 events and 991,202 messages at 9.5 s virtual time with 74 client operations; fixed code 124,762 events, 79,633 messages, 418 operations.
+- **Final full run of everything on the final code** (`RAFTKV_SEEDS=3000 RAFTKV_KV_SEEDS=300 RAFTKV_CATCHUP_SEEDS=300 RAFTKV_SHARD_SEEDS=300 scripts/run_tests_full.sh`): 18,000 runs per safety test with 0 violations in all 7 classes; 4,200 KV histories all `Ok`; 1,500 sharded histories all `Ok`, 100 % with a migration; `TestMigrationNoLoss` 1,500 runs, 0 lost writes, 72,548 installs; mutants M1-M12 all detected (same counts as in step 3). The committed result CSVs are identical except the `checker_ms` timing column (the runs are deterministic). **Wall time of the safety suites 1,303 s at load average 60-82, which is over the SPEC limit of 900 s**; the same suites took 541-604 s at load 30-45 in steps 1-3. `go test ./...` (quick) 45 s; `go test -race ./internal/host ./internal/transport/...` clean; gofmt, vet (also `-tags mutants`), determinism lint and `go mod tidy` clean.
+- **Totals for [N]**: 5,740 Porcupine `Ok` histories (5,700 simulated: 4,200 single group + 1,500 sharded; 40 real: 30 + 10 sharded), 0 `Illegal`, 0 `Unknown`.
+
+### CV bullet (filled with measured values only)
+Built a sharded, linearizable key-value store on my own Raft implementation in Go (leader election, log compaction, snapshots, shard migration); no linearizability violation found by Porcupine across 5,740 randomized runs (5,700 simulated, 40 in real processes with `kill -9` and cut links), and the same tests catch 12 of 12 planted bugs; on a 5-process localhost cluster with fsync (shared 3-core slice and disk) 3.7k writes/s at 70 % of its 5.2k ops/s peak, where the p99 tail is about a second and unstable (1.0-2.7 s across runs), versus a p99 of 66 ms at 30 % of the peak without fsync; leader failover median 0.45-0.50 s with 300-600 ms election timeouts.
+Why reworded: `[X]` and `[Y]` are the headline figures, but the headline latency failed the SPEC stability rule (p99 spread 121 % > 50 %), so the bullet states the condition and the instability instead of one clean latency number.
+
+### Decisions (step 4)
+- **README is generated** from `docs/README.tmpl.md` by `scripts/render_readme.py`, which takes every number from `scripts/summarize_results.py` (the same values are written to `results/summary.txt`) and fails on an unknown key. This replaces `scripts/check_readme_numbers.sh` (SPEC M8): a number cannot enter the README without a results file behind it. Hard-coded in the template and not from a results file: the 10,000 sequences of `TestRebalanceProperties` (a constant in the test), the 60 s / 30 s / 5 s durations, the 50 % stability limit, the 500-seed mutant budget, and the host description.
+- **E8 (ReadIndex) not built.** It is optional, it needs a new read path plus Porcupine runs of its own, and nothing else depends on it. The README says reads go through the log and that this costs the same as a write (measured).
+- **Concurrency 1024 added** to the SPEC's {1, 4, 16, 64, 256} for the closed loop, because throughput was still rising at 256 on this host; the peak (and so the 70 % rate) is the best median over all levels.
+- **Headline kept as defined**, even though it is unstable; the extra `openlow` (30 %, 50 %) and `opennone` (30 %, 70 % of the no-fsync peak) runs were added next to it, labelled as not the headline.
+- **M7 Maelstrom** ran with the system JDK 17; graphviz and gnuplot went into the new conda env `raft-kv-maelstrom` (the shared `swecy` env was not touched). A node answers a Maelstrom request that was never proposed with the definite error 11 and a request whose leadership was lost after the proposal with the indefinite error 13.
+- `scripts/run_tests_full.sh` now passes `-timeout 0` to `go test`: at load 60-80 the sweep exceeded the default 10-minute test timeout (the first final run died with `panic: test timed out`; I fixed the script and reran everything).
+- `results/real_mutant_m9.*` replaces the step 3 note that cited `logs/chaos_mut_m9.log` (a log that was not committed): the experiment is now a committed script with 12 runs.
+
+### Problems and what did not work (step 4)
+- The headline open-loop run is unstable (above). Seven leader changes in three runs; I did not trace the cause beyond "the two server cores are saturated at 70 % of a peak measured with 1024 clients".
+- Failed benchmark requests: 6 of 174 runs had requests with no answer within 5 s (every client of a point timing out once or twice); not investigated further than the 5 s stall being much longer than the fsync probe's worst case.
+- Safety suites over the SPEC time limit when the host is loaded (see above).
+- The first `run_tests_full.sh` of this step failed on the default test timeout; it also ran the mutant sweep (which passed) before I noticed. Fixed.
+- Not done: E8 ReadIndex (decision above). Nothing is pushed.
+- Leftovers on disk (gitignored, can be deleted): `bin/`, `data/`, `store/` (Maelstrom output, 121 MB), `tools/maelstrom/` (169 MB with the tarball), conda env `raft-kv-maelstrom` (1.2 GB). No containers (none were ever used) and no background jobs.
+
+### Commands (step 4)
+```
+. scripts/env.sh
+scripts/run_bench.sh                            # system closed open openlow opennone failover; about 3 hours on this host
+STAGES=openlow scripts/run_bench.sh             # one stage; NONE_FRACTIONS="0.3" STAGES=opennone ... for the no-fsync open-loop fractions
+python scripts/make_plots.py                    # summaries, tables, throughput_latency.png, failover.png
+scripts/run_maelstrom.sh                        # 12 runs of 60 s
+scripts/run_chaos_mutant.sh                     # real-process runs against mutant M9
+scripts/run_m3_random_only.sh                   # M3 against the random profiles only
+scripts/run_failure_story.sh                    # seed 264 with and without the fix
+python scripts/render_readme.py                 # README.md and results/summary.txt
+```
+
 ## Facts checked while writing the spec (2026-12-10)
 - protoc 37.0 zip, Maelstrom v0.2.4 tarball, raft.pdf, Porcupine README all reachable (HTTP 200).
 - `go mod tidy` and `go mod verify` clean with grpc v1.85.1, protobuf v1.36.12, porcupine v1.3.1.
@@ -193,4 +252,4 @@ scripts/lint_determinism.sh
 ```
 
 ## Measured results (overall)
-Step 1 numbers are above. The CV bullet placeholders [N], [X], [Y] stay unfilled until `results/` has the numbers (SPEC section 8): [N] needs the Porcupine histories of step 2 onward, [X]/[Y] the benchmarks of step 4.
+All numbers are in the step sections and in `results/summary.txt`. [N] = 5,740 Porcupine `Ok` histories; [X]/[Y] see the CV bullet in the step 4 section (the headline latency is unstable and the bullet says so).
