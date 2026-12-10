@@ -4,7 +4,7 @@
 - [x] Spec written (`SPEC.md`), repo scaffold (`.gitignore`, `LICENSE`, `go.mod`/`go.sum`, `tools/`, `scripts/requirements.txt`).
 - [x] Step 1: Raft core, storage, transports, simulator, safety tests (M1 + M2). Details below.
 - [x] Step 2: KV service, exactly-once, Porcupine, snapshots (M3 + M4). Details below.
-- [ ] Step 3: Sharding and production runtime (M5 + M6 runtime/chaos)
+- [x] Step 3: Sharding and production runtime (M5 + M6 runtime/chaos). Details below.
 - [ ] Step 4: Benchmarks, optional extras, README (M6 benchmarks + M7 + M8)
 
 No background jobs, no containers running (checked at the end of step 1).
@@ -110,6 +110,67 @@ RAFTKV_SEEDS=3000 RAFTKV_KV_SEEDS=300 RAFTKV_CATCHUP_SEEDS=300 scripts/run_tests
 RAFTKV_REPLAY_KV=chaos:98:4096 go test ./internal/sim -run TestReplayKV -v -count=1   # replay one KV run
 go test -tags mutants ./internal/sim -run TestMutantsDetected -v
 RAFTKV_MUTANT=M8 go test -tags mutants ./internal/raft          # unit test notices M8
+```
+
+## Step 3: sharding and the production runtime (M5 + the production half of M6)
+
+### What was built
+| Milestone | Where | Check |
+|-----------|-------|-------|
+| M5 controller | `internal/shardctrler` (Join/Leave/Move/Query, `Rebalance`, sessions, snapshot) | `TestRebalanceProperties`: **10,000** random Join/Leave/Move sequences, after every Join/Leave the assignment is balanced (max - min <= 1), moves the brute-force minimum number of shards, and two stores fed the same commands are byte-equal; dedup, query, snapshot tests |
+| M5 sharded KV | `internal/shardkv` (`SM`: Invalid/Serving/Pulling/BePulling/GCing; `Server`: poll, fetch, delete, confirm), `internal/client/shardclerk.go` | `TestShardLifecycle` walks one shard through every state and checks that a retried Append is not executed twice at the new owner; mutant M10 fails it |
+| M5 replica glue | `internal/replica` (Raft + rsm + service + transport in one type) | driven by the simulator and by the host |
+| M5 simulator | `internal/sim/shardsim.go`: controller group + 3 replica groups x 3, one virtual clock, faults in any group, Join/Leave/Move under traffic, final read of every key | `TestShardedLinearizable`, `TestMigrationNoLoss`, `TestShardedDeterminism` |
+| M6 runtime | `internal/host` (mailbox goroutine, batch + one fsync, `Client.Do`, `Admin`), `cmd/kvserver`, `cmd/kvctl`, blocking clerks, `grpcnet.NewWith` (extra services on the Raft port) | in-process gRPC tests: group survives leader restart from disk, shards migrate across 9 processes' worth of servers |
+| M6 chaos | `cmd/chaos`, `scripts/run_chaos.sh`, `scripts/run_local_cluster.sh` | see numbers |
+
+### Measured results (step 3)
+Machine: shared 24-core host, cores 0-2 only, load average 30-40 from other users, Go 1.27.5.
+
+- **Sharded simulator** (`results/sharded_linearizability.csv`, command `RAFTKV_SHARD_SEEDS=300 RAFTKV_WRITE_RESULTS=1 go test ./internal/sim -run 'TestShardedLinearizable|TestMigrationNoLoss'`, also part of `scripts/run_tests_full.sh`): 300 seeds x 5 profiles (calm, lossy, partitions, crashes, chaos) = **1500 histories, 1500 `Ok`, 0 `Illegal`, 0 `Unknown`** (SPEC: >= 300). Every history ends with a read of every key after all faults healed. Per run: 305-648 operations (median 467), 6-10 keys, 4-17 configurations (median 12), checker time median 0.44 ms and 99th percentile 9.2 ms. **1500 of 1500 runs (100 %) completed at least one migration** (SPEC: >= 90 %); 72,944 shard installs and 17,981 configurations in total. 1125 runs use the 4 KiB snapshot threshold and all of them compacted (so the shard state machine's snapshot and restore are exercised); the other 375 never compact.
+- **`TestMigrationNoLoss`**: 1500 runs where every client Puts increasing values to its own key and, after the final heal, the key must hold exactly the last acknowledged value (checked by the run itself, not by Porcupine): 0 lost writes, 72,548 shard installs. The same machinery detects mutant M12 (a migrating shard arrives empty) at the first run.
+- **Ownership checker** (a global ledger of the controller's configurations): a group executed a request for a shard only in a configuration that gives it the shard; no shard was served by two groups at one configuration number; controller replicas agreed; after the heal every shard was Serving in its owner and Invalid elsewhere; all replicas of a group had equal state machines. 0 violations in 3000 runs.
+- **Mutants** (`results/mutants.csv`, budget 500 seeds): M10 (sessions not transferred) detected after 7 runs by Porcupine (seed 2, lossy); **M11** (added, a shard that moved away keeps serving) after 4 runs by the ownership checker; **M12** (added, a migrating shard arrives without data) after 1 run. M1-M9 still detected; M3 needed 36 runs this time (was 18: the Raft fix below changed the trace), M8 still 684 runs (seed 98).
+- **Safety suites rerun after the Raft fix**: 18,000 runs per test, 0 violations in all seven classes; 4200 KV histories all `Ok` (retry across a leader change in 3000 = 71 %); 300 catch-up seeds, 300 of 300 installed a snapshot. `scripts/run_tests_full.sh` with `RAFTKV_SEEDS=3000 RAFTKV_KV_SEEDS=300 RAFTKV_CATCHUP_SEEDS=300 RAFTKV_SHARD_SEEDS=300`: safety suites 383 s wall (limit 900 s), load average 36 at the start and 31 at the end.
+- **Race detector**: `go test -race ./internal/host ./internal/transport/...` clean (host 24 s).
+- **Real processes**: **30 runs of a 5-replica group and 10 sharded runs, all `Ok`** (SPEC: >= 30 plus >= 10). Command `scripts/run_chaos.sh` (replicas pinned to cores 0-1, clients/nemesis/Porcupine on core 2, load average 27-39 during the runs, `logs/chaos.log` not committed), files `results/real_linearizability.csv` and `results/sharded_real_linearizability.csv`.
+  - 5-replica group, real WAL with fsync, real gRPC, 64 KiB snapshot threshold, 6 clients on 8 keys (Get/Put/Append/CAS), nemesis = SIGKILL of a random replica, of the leader, or of the whole group (restart from disk), isolate the leader, split the group, cut one direction of a link, all through the `Admin` service for links: 60 s of faults per run (60.3-64.1 s including the final reads). 30 runs, 20,784 operations (median 729 per run, 362-960), **0 `Illegal`, 0 `Unknown`**; checker time median 0.8 ms, max 8.2 ms. 659 replica kills in total (median 19 per run; they include whole-group kills), 68 of them of a leader (28 of 30 runs killed a leader at least once), 188 link faults, every run had retried operations (median 74).
+  - Sharded: controller (3) + 2 groups x 3 = 9 processes, a driver issuing Join/Leave/Move through the controller during the 60 s (19-26 configurations per run), same nemesis in all three groups. 10 runs, 7,484 operations (median 725), **10 `Ok`**, 124 replica kills, 70 link faults, shard installs per run 66-105 (a lower bound: the counter restarts with the process, and the monitor samples once a second).
+  - Do the real runs bite? I ran the same pipeline against a build with mutant M9 (`go build -tags mutants`, `RAFTKV_MUTANT=M9`, Get answered from the leader's local map): run 6 of 6 (30 s each) produced an `Illegal` history (`logs/chaos_mut_m9.log`); the 5 earlier runs did not, so a single real run is a weaker detector than a simulated one.
+  - Limits: a process kill is not a power loss (the OS keeps the page cache), so lost-unsynced-write bugs are only covered by the simulator; links are cut by the application (`faulty`), not by iptables; the history has no pending operations (every client retries until it succeeds, and a client that cannot finish within 90 s of the final heal fails the run).
+
+### A real Raft bug found by the sharded simulator
+Seed 264 of the `partitions` profile (own-key workload) hit the 1M-event budget at 9.5 s of virtual time with 63k and 130k messages queued at the leader and one follower of group 1, while the third replica of that group was partitioned and waiting for a snapshot (`testdata/regress_seeds.json`, `RAFTKV_REPLAY_SHARD=partitions:264:4096:own`). It never showed in the 3000-seed single-group sweeps. Bisect: `Raft.commitNotSent` counted a follower that needs an InstallSnapshot; its commit index is delivered by the snapshot path and never updates `sentCommit`, so `commitNotSent` stayed true and every `Ready` of the leader ran `broadcast` again. Making `commitNotSent` skip followers that wait for a snapshot cures the seed on its own; I also made `broadcast` send only when there is something to say (entries inside the window, an unsent commit index, or a snapshot due). What I could not do is build a leader-only unit test that reproduces the storm (the obvious one passes on the old code too), so the multi-group seed is the regression test. The exact chain from the stuck flag to 130k queued messages I have not traced message by message; the bisect is the evidence.
+
+While chasing it I first suspected the unbounded window (16 messages in flight cap), implemented it and then removed it again: with the `commitNotSent` fix alone the seed passes and the cap only changed message counts (35k vs 80k messages in that run), so it was not the cause.
+
+### Decisions (step 3)
+- **Rebalance gives the "+1" targets to the groups that hold the most shards today** (ties by gid), not to the first groups by gid (SPEC 5.9 changed). With the SPEC rule a Join could move more shards than necessary; the property test computes the true minimum by brute force over all choices and the old rule fails it.
+- **Polling uses `QUERY_LOCAL` (no log write)**, and the `ShardClerk` refreshes its configuration the same way and rotates through controller replicas. First version polled with a log `Query` every 50 ms per group: the idle controller grew by about 60 entries per second and its replicas never reached the same applied index at the end of a run (my final check noticed). A configuration never changes after creation, so any replica may answer. `Query` through the log stays for `kvctl query`.
+- **`FetchShard` is answered by any replica**, not only the leader (SPEC 5.10 changed): a BePulling shard is frozen, so all replicas that applied the configuration hold the same bytes.
+- **Sharded simulator is a separate harness** (`shardsim.go`) on the same virtual clock and random streams, driving `replica.Replica`; the step 1 simulator and its checkers are unchanged (apart from `kvClient` taking a `doer` interface). Raft-level invariants are not checked in the multi-group runs (the single-group sweeps cover the same raft package); instead each group's replicas must end with equal state machines and applied indexes, which is what a state machine safety violation would break.
+- **Profiles of the sharded runs**: calm, lossy, partitions, crashes, chaos; chaos adds, over the single-group faults, power loss of a whole group, an isolated leader and two groups cut from each other.
+- **Sessions are per shard** (each shard is a `kv.Store`), so they migrate with the shard. `kv.Store` got `Parts()`/`FromParts()` to ship data and sessions separately.
+- **Results files**: `linearizability.csv` (single group, step 2), `sharded_linearizability.csv`, `real_linearizability.csv`, `sharded_real_linearizability.csv`. SPEC 8 describes one file with a `kind` column; I kept the step 2 file as is (a rewrite means rerunning 4200 histories for a column) and the `kind` column is in every file, so [N] is the sum of the `Ok` rows of the four files.
+- **Real-process runs use a 64 KiB snapshot threshold** so compaction and InstallSnapshot happen during a 60 s run (production default stays 1 MiB).
+- **Admin service on the same port** as the Raft stream and `Client.Do` (one port per replica); `--admin` is a bool that turns it on. Never enable it outside tests.
+- **`kill -9` is SIGKILL of the whole process group** (taskset wrapper included); the replica restarts from its directory. Unsynced-write loss is only simulated (a process kill does not lose page-cache data).
+
+### Problems and what did not work (step 3)
+- The log-query polling design and the missing `commitNotSent` fix were the two real problems; both found by the new simulator, not by reading code.
+- Own-key final check initially failed Porcupine ("Illegal") because the final reads were recorded in a history that contained no writes; own-key runs now skip Porcupine (a check bug, not a store bug).
+- A debugging detour used 40 GB of RAM for about two minutes (a runaway replay with debug counters, killed by hand); nothing else was affected. The debug code was removed.
+- Not done in this step: benchmarks, E8 ReadIndex, Maelstrom (step 4). Failover times belong to step 4.
+
+### Commands (step 3)
+```
+. scripts/env.sh
+RAFTKV_SHARD_SEEDS=300 RAFTKV_WRITE_RESULTS=1 go test ./internal/sim -run 'TestShardedLinearizable|TestMigrationNoLoss|TestShardedDeterminism' -v -count=1 -timeout 0
+RAFTKV_REPLAY_SHARD=partitions:264:4096:own go test ./internal/sim -run TestReplayShard -v -count=1      # replay one sharded run
+go test -tags mutants ./internal/sim -run TestMutantsDetected -v                                          # M1-M12
+go test -race ./internal/host ./internal/transport/...
+scripts/run_chaos.sh                       # 30 real runs + 10 sharded real runs, 60 s each (about 50 min)
+scripts/run_local_cluster.sh sharded       # 9 real processes for hand testing; bin/kvctl --book data/local/book.txt --ctrl g100 ...
 ```
 
 ## Facts checked while writing the spec (2026-12-10)
