@@ -73,3 +73,34 @@ func TestSnapshotSemantics(t *testing.T) {
 		t.Fatalf("discard: %+v", st)
 	}
 }
+
+// Crash during compaction (SPEC M4 c): a snapshot is one atomic operation, so
+// a crash before it settles leaves the old state (full log, no snapshot) and a
+// crash after it leaves the new one (snapshot plus the suffix). Nothing in
+// between: never a snapshot with the dropped prefix still missing from the log,
+// never a log that lost its prefix without the snapshot that replaces it.
+func TestCrashDuringCompaction(t *testing.T) {
+	sawOld, sawNew := false, false
+	for seed := uint64(0); seed < 200; seed++ {
+		s := New()
+		s.Append(0, ents(1, 10))
+		s.Sync()
+		s.Settle()
+		s.SaveSnapshot(storage.SnapMeta{Index: 6, Term: 1}, []byte("S6"), true) // compaction in progress
+		if seed%2 == 0 {
+			s.Sync() // in flight: not durable yet
+		}
+		st, _ := s.Crash(rand.New(rand.NewPCG(seed, 3))).Load()
+		switch {
+		case st.Snap.Index == 0 && len(st.Entries) == 10 && st.SnapData == nil:
+			sawOld = true
+		case st.Snap.Index == 6 && string(st.SnapData) == "S6" && len(st.Entries) == 4 && st.Entries[0].Index == 7:
+			sawNew = true
+		default:
+			t.Fatalf("seed %d: recovered a state that is neither before nor after the compaction: snap=%d entries=%d", seed, st.Snap.Index, len(st.Entries))
+		}
+	}
+	if !sawOld || !sawNew {
+		t.Fatalf("both outcomes must occur (old %v, new %v)", sawOld, sawNew)
+	}
+}

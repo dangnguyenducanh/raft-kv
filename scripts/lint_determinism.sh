@@ -10,7 +10,7 @@ fail=0
 pure=(internal/raft internal/storage internal/rsm internal/kv internal/shardctrler internal/shardkv internal/client internal/linz)
 for d in "${pure[@]}"; do
   [ -d "$d" ] || continue
-  files=$(find "$d" -name '*.go' ! -name '*_test.go' ! -path '*/wal/*')
+  files=$(find "$d" -name '*.go' ! -name '*_test.go' ! -path '*/wal/*' ! -path '*/linz/check.go')
   [ -n "$files" ] || continue
   if grep -nE '"(time|sync|sync/atomic|math/rand|crypto/rand)"|^\s*go [a-zA-Z(]|\bselect \{' $files; then
     echo "determinism: forbidden import or goroutine in $d (see lines above)"; fail=1

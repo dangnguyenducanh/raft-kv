@@ -62,6 +62,7 @@ enum Err {
   NO_KEY = 4;
   CAS_FAILED = 5;
   TIMEOUT = 6;
+  STALE = 7; // seq is older than the client's last applied request: nobody is waiting for it
 }
 
 enum OpType {

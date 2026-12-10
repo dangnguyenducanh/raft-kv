@@ -7,8 +7,10 @@ import (
 	"math/rand/v2"
 	"slices"
 
+	"github.com/dangnguyenducanh/raft-kv/internal/kv"
 	"github.com/dangnguyenducanh/raft-kv/internal/pb"
 	"github.com/dangnguyenducanh/raft-kv/internal/raft"
+	"github.com/dangnguyenducanh/raft-kv/internal/rsm"
 	"github.com/dangnguyenducanh/raft-kv/internal/storage/simstore"
 )
 
@@ -36,6 +38,11 @@ type node struct {
 	// state machine
 	applied uint64
 	appHash uint64
+
+	// KV mode: the service on top of the Raft core (nil in the Raft safety suite)
+	kv  *kv.Store
+	rs  *rsm.Server
+	srv *kv.Server
 
 	// durability requirements built from what this node released (see
 	// checker.durability): they must survive any crash
@@ -67,6 +74,9 @@ func (n *node) event(f func()) {
 func (n *node) exec(f func()) {
 	f()
 	n.pump()
+	if n.rs != nil {
+		n.rs.Check() // requests of a deposed leader get NOT_LEADER
+	}
 	n.s.chk.afterEvent(n)
 }
 
@@ -177,7 +187,11 @@ func (n *node) release(rd raft.Ready) {
 		n.apply(e)
 	}
 	n.r.Advance(rd)
-	if n.snapEvery > 0 && n.applied >= n.r.Status().SnapIndex+n.snapEvery {
+	if n.rs != nil {
+		if err := n.rs.MaybeCompact(); err != nil {
+			s.violate("StateMachineSafety", "node %d: compaction failed: %v", n.id, err)
+		}
+	} else if n.snapEvery > 0 && n.applied >= n.r.Status().SnapIndex+n.snapEvery {
 		if err := n.r.Compact(n.applied, n.snapshotBytes()); err != nil {
 			s.violate("StateMachineSafety", "node %d: compaction failed: %v", n.id, err)
 		}
@@ -214,9 +228,18 @@ func (n *node) apply(e *pb.Entry) {
 	}
 	n.applied = e.Index
 	n.appHash = chain(n.appHash, e)
+	if n.rs != nil {
+		// The state machine's reply goes into the hash too, so replicas that
+		// execute the same entries differently are caught at once.
+		if res := n.rs.ApplyEntry(e); e.Type == pb.EntryType_ENTRY_COMMAND {
+			f := fnv.New64a()
+			f.Write(res)
+			n.appHash = mixHash(n.appHash, f.Sum64())
+		}
+	}
 	s.chk.onApply(n, e)
 	s.mix("apply", n.id, e.Index, n.appHash)
-	if e.Type == pb.EntryType_ENTRY_COMMAND {
+	if e.Type == pb.EntryType_ENTRY_COMMAND && n.rs == nil {
 		s.wl.applied(n, e)
 	}
 }
@@ -236,6 +259,12 @@ func (n *node) restore(sr *raft.SnapshotRestore) {
 	}
 	n.applied = sr.Index
 	n.appHash = binary.LittleEndian.Uint64(sr.Data[8:16])
+	if n.rs != nil {
+		if err := n.rs.Restore(sr.Data); err != nil {
+			n.s.violate("StateMachineSafety", "node %d: cannot restore the key-value store from the snapshot at %d: %v", n.id, sr.Index, err)
+			return
+		}
+	}
 	n.s.chk.onRestore(n, sr)
 	n.s.mix("restore", n.id, sr.Index, n.appHash)
 }
@@ -261,6 +290,11 @@ func (s *Sim) newRaft(n *node) *raft.Raft {
 
 func (s *Sim) startNode(n *node) {
 	n.r = s.newRaft(n)
+	if s.kvMode {
+		n.kv = kv.New()
+		n.rs = rsm.New(n.r, kvSM{n}, s.snapBytes)
+		n.srv = kv.NewServer(n.r, n.rs, n.kv)
+	}
 	n.up, n.syncing, n.paused, n.tickDue = true, false, false, false
 	n.inbox = nil
 	n.applied, n.appHash = 0, 0
@@ -292,7 +326,7 @@ func (s *Sim) crashNode(n *node, power bool) {
 	n.epoch++
 	n.inbox, n.syncing, n.paused = nil, false, false
 	n.store = n.store.Crash(n.rnd)
-	n.r = nil
+	n.r, n.kv, n.rs, n.srv = nil, nil, nil, nil
 }
 
 func (s *Sim) restartNode(n *node) {
@@ -321,3 +355,19 @@ func sortedKeys(m map[uint64]uint64) []uint64 {
 	slices.Sort(ks)
 	return ks
 }
+
+// kvSM adapts the node's KV store to rsm.StateMachine. The snapshot carries
+// the toy header (applied index, state hash) in front of the store, so the
+// checker's "all state machines agree" hash survives InstallSnapshot.
+type kvSM struct{ n *node }
+
+func (m kvSM) Apply(cmd []byte) []byte { return m.n.kv.Apply(cmd) }
+
+func (m kvSM) Snapshot() []byte {
+	b := make([]byte, 16)
+	binary.LittleEndian.PutUint64(b[0:8], m.n.applied)
+	binary.LittleEndian.PutUint64(b[8:16], m.n.appHash)
+	return append(b, m.n.kv.Snapshot()...)
+}
+
+func (m kvSM) Restore(snapshot []byte) error { return m.n.kv.Restore(snapshot[16:]) }

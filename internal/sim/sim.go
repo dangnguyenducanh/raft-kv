@@ -89,6 +89,12 @@ type Sim struct {
 	healed               bool
 
 	stats Stats
+
+	// KV mode
+	kvMode      bool
+	snapBytes   int
+	kl          *kvLoad
+	leaderTimes []Time // when each new leader was first seen
 }
 
 // stream derives an independent PRNG for a purpose, so adding a draw in one

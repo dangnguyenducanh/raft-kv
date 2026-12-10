@@ -24,6 +24,7 @@ type workload struct {
 	probeC  *client
 	probeAt Time
 
+	nclients  int
 	completed int
 	finished  int // clients that issued all their commands and completed the last one
 	allDone   Time
@@ -47,6 +48,7 @@ func (s *Sim) startWorkload() {
 	w := &workload{s: s, rnd: s.stream("workload"), done: map[uint64]Time{}}
 	s.wl = w
 	nc := 5 + w.rnd.IntN(4)
+	w.nclients = nc
 	for i := 0; i < nc; i++ {
 		c := &client{id: uint64(i + 1), total: 60 + uint64(w.rnd.IntN(50)), rnd: s.stream("client" + string(rune('A'+i)))}
 		c.target = uint64(1 + c.rnd.IntN(len(s.nodes)))
@@ -139,6 +141,10 @@ func (w *workload) applied(n *node, e *pb.Entry) {
 // complete within 10 s (liveness, section 5.5).
 func (w *workload) startProbe() {
 	s := w.s
+	if s.kl != nil {
+		s.kl.startProbe()
+		return
+	}
 	c := &client{id: 0, rnd: s.stream("probe"), total: 1}
 	c.target = uint64(1 + c.rnd.IntN(len(s.nodes)))
 	w.probe = cmdID(0, 1)

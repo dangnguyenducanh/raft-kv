@@ -12,6 +12,7 @@ type faults struct {
 	s    *Sim
 	rnd  *rand.Rand
 	fig8 *fig8
+	cu   *catchup
 }
 
 func (f *faults) leaderCommitted(n *node, idx uint64) {
@@ -29,6 +30,10 @@ func (s *Sim) startFaults() {
 	}
 	if s.prof == Figure8 {
 		f.fig8Start()
+		return
+	}
+	if s.prof == Catchup {
+		f.catchupStart()
 		return
 	}
 	if cfg.lossy {

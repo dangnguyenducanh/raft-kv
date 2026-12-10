@@ -1,4 +1,22 @@
 [
-  {"test": "TestLeaderCompleteness", "seed": 1076, "profile": "crashes", "note": "checker false positive: a node won an election of an old term late (vote responses queued during a pause) while newer terms had committed more entries; fixed by recording the commit term in the ledger"},
-  {"test": "TestLeaderCompleteness", "seed": 1363, "profile": "crashes", "note": "same as seed 1076, 3 nodes"}
+  {
+    "test": "TestLeaderCompleteness",
+    "seed": 1076,
+    "profile": "crashes",
+    "note": "checker false positive: a node won an election of an old term late (vote responses queued during a pause) while newer terms had committed more entries; fixed by recording the commit term in the ledger"
+  },
+  {
+    "test": "TestLeaderCompleteness",
+    "seed": 1363,
+    "profile": "crashes",
+    "note": "same as seed 1076, 3 nodes"
+  },
+  {
+    "test": "TestLogMatching",
+    "seed": 98,
+    "profile": "chaos",
+    "kv": true,
+    "snap_bytes": 4096,
+    "note": "first seed (of 3500 KV runs) in which an InstallSnapshot reaches a follower that already holds entries beyond the snapshot; mutant M8 drops them here and the SnapshotSuffix check notices; the correct code keeps them"
+  }
 ]

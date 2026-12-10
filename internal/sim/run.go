@@ -26,14 +26,14 @@ func Run(p Params) (res Result) {
 }
 
 func run(p Params) Result {
-	s := &Sim{seed: p.Seed, prof: p.Profile, hash: 14695981039346656037}
+	s := &Sim{seed: p.Seed, prof: p.Profile, hash: 14695981039346656037, snapBytes: p.SnapBytes, kvMode: p.KV}
 	n := p.nodes()
 	s.faultStart, s.faultEnd = 2*Second, 32*Second
 	s.net = newNet(s, n)
 	s.chk = newChecker(s, n)
 	params := s.stream("params")
 	snapEvery := uint64(0)
-	if p.Seed%5 != 0 {
+	if p.Seed%5 != 0 && !p.KV { // KV replicas compact by log size (rsm), not by count
 		snapEvery = 8 + uint64(params.IntN(33))
 	}
 	// Small batches are a deliberate stress: with one entry per AppendEntries the
@@ -54,7 +54,11 @@ func run(p Params) Result {
 	for _, nd := range s.nodes {
 		s.startNode(nd)
 	}
-	s.startWorkload()
+	if p.KV {
+		s.startKVWorkload()
+	} else {
+		s.startWorkload()
+	}
 
 	s.at(s.faultEnd, func() {
 		s.heal()
@@ -76,7 +80,7 @@ func run(p Params) Result {
 				return
 			}
 			if s.now >= healAt+60*Second {
-				s.violate("Liveness", "after 60 s of healthy cluster only %d of %d clients finished", w.finished, len(w.clients))
+				s.violate("Liveness", "after 60 s of healthy cluster only %d of %d clients finished", w.finished, w.nclients)
 				return
 			}
 			s.after(500*Millisecond, poll)
@@ -102,6 +106,9 @@ func run(p Params) Result {
 		s.stats.Compactions += st.Compactions
 	}
 	_ = c
+	if s.kl != nil {
+		res.History, res.Keys = s.kl.history, len(s.kl.keys)
+	}
 	res.Stats = s.stats
 	if s.fail != nil {
 		res.Trace = s.stateDump() + "\n" + s.TraceTail()
@@ -129,6 +136,10 @@ func (s *Sim) finalChecks() {
 		return
 	}
 	var hash uint64
+	if s.kl != nil && len(s.kl.history) != s.stats.KVOps {
+		s.violate("Liveness", "history has %d operations but %d completed", len(s.kl.history), s.stats.KVOps)
+		return
+	}
 	for i, nd := range s.nodes {
 		if nd.applied != maxApplied {
 			s.violate("Liveness", "node %d applied only %d of %d entries 5 s after all clients finished", nd.id, nd.applied, maxApplied)
@@ -140,5 +151,10 @@ func (s *Sim) finalChecks() {
 			s.violate("StateMachineSafety", "state machines differ at index %d (node %d vs node 1)", maxApplied, nd.id)
 			return
 		}
+		if nd.kv != nil && nd.kv.Digest() != s.nodes[0].kv.Digest() {
+			s.violate("StateMachineSafety", "key-value stores of node %d and node 1 differ although both applied %d entries", nd.id, maxApplied)
+			return
+		}
 	}
+	s.flt.finalCatchupCheck()
 }

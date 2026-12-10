@@ -1,5 +1,7 @@
 package sim
 
+import "github.com/anishathalye/porcupine"
+
 // Profile selects which faults a run injects. Every seed is run under every
 // profile (the node count alternates with the seed's parity).
 type Profile string
@@ -18,6 +20,14 @@ const (
 )
 
 var Profiles = []Profile{Calm, Lossy, Partitions, Crashes, Chaos, Figure8}
+
+// Catchup is the scripted snapshot scenario of step 2 (KV mode only): one
+// follower is cut off while the leader compacts its log past it, then
+// reconnected; it must catch up through InstallSnapshot.
+const Catchup Profile = "catchup"
+
+// KVProfiles are the profiles of the KV runs: the six of the safety suite plus Catchup.
+var KVProfiles = []Profile{Calm, Lossy, Partitions, Crashes, Chaos, Figure8, Catchup}
 
 type profileCfg struct {
 	lossy, partitions, crashes, pauses, skew bool
@@ -43,6 +53,12 @@ type Params struct {
 	Profile Profile
 	// Nodes defaults to 3 for odd seeds and 5 for even seeds.
 	Nodes int
+	// KV runs the key-value service with Porcupine-checkable client histories
+	// instead of the opaque-command workload of the Raft safety suite.
+	KV bool
+	// SnapBytes is the log size above which a KV replica snapshots (the
+	// simulator uses 4096; 0 = never compact).
+	SnapBytes int
 }
 
 func (p Params) nodes() int {
@@ -76,6 +92,15 @@ type Stats struct {
 	SnapsInst   int // snapshots installed from a leader
 	Completed   int // client commands completed
 	Fig8Rounds  int // scripted Figure 8 rounds that ran to the end
+
+	KVOps        int // KV operations completed (history length)
+	KVRetried    int // operations that needed more than one attempt
+	KVRetryCross int // retried operations during which a new leader was elected
+
+	SnapSuffixKept int // InstallSnapshot messages that arrived at a follower holding log entries beyond the snapshot (Fig.13 rule 6 case)
+
+	CatchupRan       int // 1 if the catch-up scenario ran: every other node had compacted past the cut-off follower
+	CatchupInstalled int // snapshots the cut-off follower installed
 }
 
 // Result is what one run reports.
@@ -87,4 +112,7 @@ type Result struct {
 	Stats     Stats
 	Trace     string // last events, only filled when the run failed
 	VirtualMs int64
+	// History of the KV operations (KV runs); every operation completed.
+	History []porcupine.Operation
+	Keys    int
 }

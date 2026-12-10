@@ -141,6 +141,7 @@ const (
 	Err_NO_KEY      Err = 4
 	Err_CAS_FAILED  Err = 5
 	Err_TIMEOUT     Err = 6
+	Err_STALE       Err = 7 // seq is older than the client's last applied request: nobody is waiting for it
 )
 
 // Enum value maps for Err.
@@ -153,6 +154,7 @@ var (
 		4: "NO_KEY",
 		5: "CAS_FAILED",
 		6: "TIMEOUT",
+		7: "STALE",
 	}
 	Err_value = map[string]int32{
 		"OK":          0,
@@ -162,6 +164,7 @@ var (
 		"NO_KEY":      4,
 		"CAS_FAILED":  5,
 		"TIMEOUT":     6,
+		"STALE":       7,
 	}
 )
 
@@ -1193,7 +1196,7 @@ const file_raftkv_proto_rawDesc = "" +
 	"\x06APPEND\x10\x03\x12\x0f\n" +
 	"\vAPPEND_RESP\x10\x04\x12\x14\n" +
 	"\x10INSTALL_SNAPSHOT\x10\x05\x12\x19\n" +
-	"\x15INSTALL_SNAPSHOT_RESP\x10\x06*f\n" +
+	"\x15INSTALL_SNAPSHOT_RESP\x10\x06*q\n" +
 	"\x03Err\x12\x06\n" +
 	"\x02OK\x10\x00\x12\x0e\n" +
 	"\n" +
@@ -1204,7 +1207,8 @@ const file_raftkv_proto_rawDesc = "" +
 	"\x06NO_KEY\x10\x04\x12\x0e\n" +
 	"\n" +
 	"CAS_FAILED\x10\x05\x12\v\n" +
-	"\aTIMEOUT\x10\x06*;\n" +
+	"\aTIMEOUT\x10\x06\x12\t\n" +
+	"\x05STALE\x10\a*;\n" +
 	"\x06OpType\x12\n" +
 	"\n" +
 	"\x06OP_GET\x10\x00\x12\n" +

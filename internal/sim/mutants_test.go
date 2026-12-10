@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/dangnguyenducanh/raft-kv/internal/linz"
 	"github.com/dangnguyenducanh/raft-kv/internal/raft"
 )
 
@@ -19,7 +20,14 @@ var mutantDesc = map[string]string{
 	"M4": "follower truncates its log on every AppendEntries, match or not",
 	"M5": "responses released before the fsync completes",
 	"M6": "vote granted without the up-to-date check",
+	"M7": "no (client_id, seq) deduplication in the state machine",
+	"M8": "InstallSnapshot always discards the log suffix",
+	"M9": "Get served from the leader's local map without the log",
 }
+
+// kvMutants are searched with the KV workload and Porcupine (and every safety
+// checker); M1-M6 with the Raft safety suite as in step 1.
+var kvMutants = map[string]bool{"M7": true, "M8": true, "M9": true}
 
 func testOf(class string) string {
 	for _, st := range safetyTests {
@@ -52,29 +60,46 @@ func TestMutantsDetected(t *testing.T) {
 	if os.Getenv("RAFTKV_NO_FIGURE8") == "1" {
 		profiles = Profiles[:len(Profiles)-1]
 	}
-	for _, m := range []string{"M1", "M2", "M3", "M4", "M5", "M6"} {
+	for _, m := range []string{"M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"} {
 		if only := os.Getenv("RAFTKV_MUTANT_ONLY"); only != "" && only != m {
 			continue
 		}
 		raft.Mutant = m
 		rw := row{mutant: m, desc: mutantDesc[m]}
 		const chunk = 10
+		profs := profiles
+		if kvMutants[m] {
+			profs = KVProfiles
+		}
 	search:
 		for lo := 1; lo <= maxSeeds; lo += chunk {
 			var ps []Params
 			for seed := lo; seed < lo+chunk && seed <= maxSeeds; seed++ {
-				for _, p := range profiles {
-					ps = append(ps, Params{Seed: uint64(seed), Profile: p})
+				for _, p := range profs {
+					ps = append(ps, Params{Seed: uint64(seed), Profile: p, SnapBytes: tinySnapshot})
 				}
 			}
-			for i, r := range runMany(ps) {
-				if r.Failure != nil {
-					rw.detected = true
-					rw.class, rw.test = r.Failure.Class, testOf(r.Failure.Class)
-					rw.seed, rw.profile = r.Params.Seed, string(r.Params.Profile)
-					rw.runs = (lo-1)*len(profiles) + i + 1
-					break search
+			var rs []kvRun
+			if kvMutants[m] {
+				rs = runKVMany(ps)
+			} else {
+				for _, r := range runMany(ps) {
+					rs = append(rs, kvRun{Result: r, verdict: linz.Ok})
 				}
+			}
+			for i, r := range rs {
+				switch {
+				case r.Failure != nil:
+					rw.class, rw.test = r.Failure.Class, testOf(r.Failure.Class)
+				case r.verdict == linz.Illegal:
+					rw.class, rw.test = "NotLinearizable", "TestLinearizableKV"
+				default:
+					continue
+				}
+				rw.detected = true
+				rw.seed, rw.profile = r.Params.Seed, string(r.Params.Profile)
+				rw.runs = (lo-1)*len(profs) + i + 1
+				break search
 			}
 		}
 		if !rw.detected {

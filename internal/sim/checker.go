@@ -37,6 +37,8 @@ type nodeChk struct {
 	lastTerm   uint64
 	lastCommit uint64
 	leaderTerm uint64 // term in which the node was a leader at the previous check
+	lastSnaps  int    // st.SnapsInst and st.Compactions at the previous check
+	lastComp   int
 }
 
 func newChecker(s *Sim, n int) *checker {
@@ -61,7 +63,7 @@ func mixHash(h uint64, parts ...uint64) uint64 {
 // onStart resets the per-life view of a node.
 func (c *checker) onStart(n *node) {
 	st := n.r.Status()
-	*c.ns[n.id-1] = nodeChk{shBase: st.SnapIndex, lastTerm: st.Term, lastCommit: st.Commit}
+	*c.ns[n.id-1] = nodeChk{shBase: st.SnapIndex, lastTerm: st.Term, lastCommit: st.Commit, lastSnaps: st.SnapsInst, lastComp: st.Compactions}
 	c.rebase(n, c.ns[n.id-1], st)
 }
 
@@ -106,6 +108,7 @@ func (c *checker) afterEvent(n *node) {
 			return
 		} else if !ok {
 			c.leaders[st.Term] = n.id
+			s.leaderTimes = append(s.leaderTimes, s.now)
 			s.stats.LeaderTerms++
 			s.flt.leaderElected(n)
 		}
@@ -129,6 +132,7 @@ func (c *checker) afterEvent(n *node) {
 		nc.leaderTerm = 0
 	}
 	nc.lastTerm, nc.lastCommit = st.Term, st.Commit
+	nc.lastSnaps, nc.lastComp = st.SnapsInst, st.Compactions
 }
 
 // leaderCompleteness: a new leader's log holds every entry committed so far.
@@ -180,6 +184,17 @@ func (c *checker) checkLog(n *node, nc *nodeChk, st raft.Status) {
 			nc.baseHash, nc.baseKnown = e.ph, e.known
 			nc.shadow = nc.shadow[drop:]
 			nc.shBase = st.SnapIndex
+			// Fig.13 rule 6: "If existing log entry has same index and term as
+			// snapshot's last included entry, retain log entries following it".
+			// An interval with exactly one InstallSnapshot and no local
+			// compaction is one message, so nothing else can have shortened the log.
+			if st.SnapsInst == nc.lastSnaps+1 && st.Compactions == nc.lastComp && len(nc.shadow) > 0 {
+				c.s.stats.SnapSuffixKept++
+				if len(cur) < len(nc.shadow) {
+					c.s.violate("SnapshotSuffix", "node %d installed a snapshot ending at index %d whose last entry it already had, and dropped the %d log entries after it (Fig.13 rule 6)", n.id, st.SnapIndex, len(nc.shadow)-len(cur))
+					return
+				}
+			}
 		}
 	} else if st.SnapIndex < nc.shBase {
 		c.rebase(n, nc, st) // a restart; onStart normally handles it

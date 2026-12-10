@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"github.com/dangnguyenducanh/raft-kv/internal/linz"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -107,7 +108,7 @@ var safetyTests = []struct {
 	classes []string
 }{
 	{"TestElectionSafety", []string{"ElectionSafety"}},
-	{"TestLogMatching", []string{"LogMatching", "LeaderAppendOnly"}},
+	{"TestLogMatching", []string{"LogMatching", "LeaderAppendOnly", "SnapshotSuffix"}},
 	{"TestLeaderCompleteness", []string{"LeaderCompleteness"}},
 	{"TestStateMachineSafety", []string{"StateMachineSafety", "Monotonicity"}},
 	{"TestDurabilityOfAcks", []string{"DurabilityOfAcks"}},
@@ -133,8 +134,10 @@ func checkClasses(t *testing.T, classes ...string) {
 	t.Logf("%d runs (%d seeds x %d profiles), %d violations of %v", runs, seedCount(), len(Profiles), bad, classes)
 }
 
-func TestElectionSafety(t *testing.T)     { checkClasses(t, "ElectionSafety") }
-func TestLogMatching(t *testing.T)        { checkClasses(t, "LogMatching", "LeaderAppendOnly") }
+func TestElectionSafety(t *testing.T) { checkClasses(t, "ElectionSafety") }
+func TestLogMatching(t *testing.T) {
+	checkClasses(t, "LogMatching", "LeaderAppendOnly", "SnapshotSuffix")
+}
 func TestLeaderCompleteness(t *testing.T) { checkClasses(t, "LeaderCompleteness") }
 func TestStateMachineSafety(t *testing.T) { checkClasses(t, "StateMachineSafety", "Monotonicity") }
 func TestDurabilityOfAcks(t *testing.T)   { checkClasses(t, "DurabilityOfAcks") }
@@ -230,12 +233,21 @@ func TestRegressionSeeds(t *testing.T) {
 		Seed    uint64  `json:"seed"`
 		Profile Profile `json:"profile"`
 		Nodes   int     `json:"nodes"`
+		KV      bool    `json:"kv"`
+		Snap    int     `json:"snap_bytes"`
 		Note    string  `json:"note"`
 	}
 	if err := json.Unmarshal(b, &list); err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range list {
+		if e.KV {
+			r := runKV(Params{Seed: e.Seed, Profile: e.Profile, Nodes: e.Nodes, SnapBytes: e.Snap})
+			if r.Failure != nil || r.verdict != linz.Ok {
+				t.Errorf("regression %s seed %d (%s): failure %v, verdict %s", e.Test, e.Seed, e.Note, r.Failure, r.verdict)
+			}
+			continue
+		}
 		r := Run(Params{Seed: e.Seed, Profile: e.Profile, Nodes: e.Nodes})
 		if r.Failure != nil {
 			t.Errorf("regression %s seed %d (%s): %s", e.Test, e.Seed, e.Note, r.Failure)
