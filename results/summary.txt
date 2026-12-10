@@ -116,6 +116,7 @@ maelstrom.runs: 12
 maelstrom.valid: 12
 maelstrom.ok_ops_total: 12625
 maelstrom.info_ops_total: 716
+maelstrom.fail_ops_total: 16933
 e9.runs: 200
 e9.victim_terms_climbed_median: 22.0
 e9.runs_with_term_bump: 200

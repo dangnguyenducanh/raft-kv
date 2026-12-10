@@ -11,7 +11,7 @@ No background jobs, no containers running (checked at the end of step 1).
 
 ## Decisions
 Full table with reasons in `SPEC.md` section 2 (D1-D15). Summary:
-- Go 1.27 from the shared `swecy` env; module `github.com/dangnguyenducanh/raft-kv`.
+- Go 1.27 from the shared conda env; module `github.com/dangnguyenducanh/raft-kv`.
 - Raft core is a pure deterministic state machine (Tick/Step/Propose/Compact/Ready), no goroutines/time/sync, so one seed replays exactly; a virtual-time simulator and a real gRPC runtime drive the same server code.
 - Transport behind an interface; protobuf + gRPC (grpc v1.85.1, protobuf v1.36.12, protoc 37.0, protoc-gen-go-grpc v1.6.2); generated code committed.
 - Own WAL (CRC32C records) + atomic snapshot file; fsync policy `sync` (group commit) or `none` (benchmarks only).
@@ -192,7 +192,7 @@ Machine: Intel Core Ultra 9 285K (24 cores, shared with other users), Linux 6.8,
 - **Noise**: 23 of 174 benchmark runs saw at least one leader change and 6 had failed requests (no answer within 5 s; not in the percentiles).
 - **Failover** (`failover.csv`, 20 kills per configuration, 80 in total, `kill -9` of the leader, first committed write of a request sent after the kill): election timeout 300-600 ms: median 499 ms on 3 nodes, 449 ms on 5; 150-300 ms: 282 ms and 237 ms. Kills after which the term rose by 1 (58): median 366 ms; by 2 or more (22): median 639 ms. All 7 kills slower than 800 ms needed two or more elections.
 - **E9** (`prevote_disruption.csv`): a follower cut off for 10 s climbs a median 22 terms; the cluster's term was raised in 200 of 200 runs; the leader was replaced in 111 of 200.
-- **Maelstrom** (`maelstrom.csv`): 12 of 12 runs valid, 12,625 completed operations, 716 indefinite (`info`) operations. Maelstrom 0.2.4 has no kill nemesis, so partitions only.
+- **Maelstrom** (`maelstrom.csv`): 12 of 12 runs valid, 12,625 ok, 16,933 definite-failure and 716 indefinite (`info`) operations. Maelstrom 0.2.4 has no kill nemesis, so partitions only.
 - **Real mutant M9** (`results/real_mutant_m9.csv`): 1 of 12 real runs (30 s each) produced an `Illegal` history (run 6, seed 105; the earlier 6-run try in step 3 found the same seed).
 - **M3 without the scripted profile** (`results/mutant_m3_random_only.txt`): survived 500 seeds x 5 random profiles. **Seed 264** (`results/failure_story_seed264.txt`): old code 1,000,001 events and 991,202 messages at 9.5 s virtual time with 74 client operations; fixed code 124,762 events, 79,633 messages, 418 operations.
 - **Final full run of everything on the final code** (`RAFTKV_SEEDS=3000 RAFTKV_KV_SEEDS=300 RAFTKV_CATCHUP_SEEDS=300 RAFTKV_SHARD_SEEDS=300 scripts/run_tests_full.sh`): 18,000 runs per safety test with 0 violations in all 7 classes; 4,200 KV histories all `Ok`; 1,500 sharded histories all `Ok`, 100 % with a migration; `TestMigrationNoLoss` 1,500 runs, 0 lost writes, 72,548 installs; mutants M1-M12 all detected (same counts as in step 3). The committed result CSVs are identical except the `checker_ms` timing column (the runs are deterministic). **Wall time of the safety suites 1,303 s at load average 60-82, which is over the SPEC limit of 900 s**; the same suites took 541-604 s at load 30-45 in steps 1-3. `go test ./...` (quick) 45 s; `go test -race ./internal/host ./internal/transport/...` clean; gofmt, vet (also `-tags mutants`), determinism lint and `go mod tidy` clean.
@@ -207,7 +207,7 @@ Why reworded: `[X]` and `[Y]` are the headline figures, but the headline latency
 - **E8 (ReadIndex) not built.** It is optional, it needs a new read path plus Porcupine runs of its own, and nothing else depends on it. The README says reads go through the log and that this costs the same as a write (measured).
 - **Concurrency 1024 added** to the SPEC's {1, 4, 16, 64, 256} for the closed loop, because throughput was still rising at 256 on this host; the peak (and so the 70 % rate) is the best median over all levels.
 - **Headline kept as defined**, even though it is unstable; the extra `openlow` (30 %, 50 %) and `opennone` (30 %, 70 % of the no-fsync peak) runs were added next to it, labelled as not the headline.
-- **M7 Maelstrom** ran with the system JDK 17; graphviz and gnuplot went into the new conda env `raft-kv-maelstrom` (the shared `swecy` env was not touched). A node answers a Maelstrom request that was never proposed with the definite error 11 and a request whose leadership was lost after the proposal with the indefinite error 13.
+- **M7 Maelstrom** ran with the system JDK 17; graphviz and gnuplot went into the new conda env `raft-kv-maelstrom` (the shared env was not touched). A node answers a Maelstrom request that was never proposed with the definite error 11 and a request whose leadership was lost after the proposal with the indefinite error 13.
 - `scripts/run_tests_full.sh` now passes `-timeout 0` to `go test`: at load 60-80 the sweep exceeded the default 10-minute test timeout (the first final run died with `panic: test timed out`; I fixed the script and reran everything).
 - `results/real_mutant_m9.*` replaces the step 3 note that cited `logs/chaos_mut_m9.log` (a log that was not committed): the experiment is now a committed script with 12 runs.
 
@@ -236,7 +236,7 @@ python scripts/render_readme.py                 # README.md and results/summary.
 - protoc 37.0 zip, Maelstrom v0.2.4 tarball, raft.pdf, Porcupine README all reachable (HTTP 200).
 - `go mod tidy` and `go mod verify` clean with grpc v1.85.1, protobuf v1.36.12, porcupine v1.3.1.
 - fsync of a small append on the root NVMe: ~6.7 ms average at load average ~40.
-- matplotlib 3.11 and pandas 3.1 present in `swecy`; race detector prerequisites (cgo, gcc) present.
+- matplotlib 3.11 and pandas 3.1 present in the build env; race detector prerequisites (cgo, gcc) present.
 
 ## Commands (step 1)
 ```

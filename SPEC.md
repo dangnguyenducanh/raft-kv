@@ -28,25 +28,25 @@ Contents: 1 Goal and interview story, 2 Decisions, 3 Architecture, 4 Data, targe
 
 ---
 
-## 2. Decisions (choices the brief leaves open; each also goes into PROGRESS.md)
+## 2. Decisions (choices the task leaves open; each also goes into PROGRESS.md)
 
 | # | Decision | Reason |
 |---|----------|--------|
-| D1 | Language Go 1.27 (`~/miniconda3/envs/swecy/bin/go`), module `github.com/dangnguyenducanh/raft-kv`, `go 1.27.5` in `go.mod`. | Host toolchain; system go 1.18 is too old. |
+| D1 | Language Go 1.27 (from the shared conda env), module `github.com/dangnguyenducanh/raft-kv`, `go 1.27.5` in `go.mod`. | Host toolchain; system go 1.18 is too old. |
 | D2 | **Raft core is a deterministic state machine driven from outside** (etcd/raft style API, much smaller). No goroutines, `time`, `sync`, global `math/rand` in `internal/raft`, `internal/rsm`, `internal/kv`, `internal/shardctrler`, `internal/shardkv`, `internal/client`. A script (`scripts/lint_determinism.sh`) greps for these imports and fails the build check. | A seed must replay exactly; Go's scheduler is not deterministic, so determinism has to come from not using it. Virtual time also makes 500+ runs per test cheap on 3 cores. |
 | D3 | Two runtimes for the same server code: `internal/sim` (virtual clock, one goroutine, seeded PRNG) and `internal/host` (one goroutine per replica, real ticker, gRPC). Servers expose `Tick()`, `Recv(from, msg)`, `HandleClient(req, reply func(resp))`, `Flush()`. | Tests exercise the production code, not a mock of it. |
 | D4 | Transport interface `transport.Transport{ Send(to Addr, env *pb.Envelope) }` plus a receive callback; asynchronous, best-effort, may drop/duplicate/reorder. Implementations: `simnet` (tests), `grpcnet` (production: one client-streaming RPC per peer pair, per-peer bounded queue, drop on overflow, reconnect with backoff), `maelstromnet` (optional M7). | Raft tolerates loss; a fire-and-forget message model is also the easiest to fault-inject. |
 | D5 | Wire format: protobuf (`google.golang.org/protobuf` v1.36.12) generated with `protoc` 37.0 + `protoc-gen-go` v1.36.12 + `protoc-gen-go-grpc` v1.6.2; generated code is **committed** under `internal/pb/` so a plain `go build` works. `scripts/gen_proto.sh` downloads protoc into `tools/protoc/` (gitignored). The simulator marshals/unmarshals every message (no aliasing, codec round-trip tested for free). | Versions are pinned in `tools/versions.env` and were reachable on 2026-12-10. |
-| D6 | gRPC: `google.golang.org/grpc` v1.85.1. Porcupine: `github.com/anishathalye/porcupine` v1.3.1. No other third-party runtime dependency. Plotting only: matplotlib 3.11 + pandas 3.1 already in `swecy` (`scripts/requirements.txt`). | Minimal dependencies; each one is explainable. |
+| D6 | gRPC: `google.golang.org/grpc` v1.85.1. Porcupine: `github.com/anishathalye/porcupine` v1.3.1. No other third-party runtime dependency. Plotting only: matplotlib 3.11 + pandas 3.1 (`scripts/requirements.txt`). | Minimal dependencies; each one is explainable. |
 | D7 | Persistence: own write-ahead log (`internal/storage/wal`), CRC-32C framed records, plus an atomically replaced snapshot file. Fsync policy flag `--fsync=sync` (default; fsync before releasing any message that depends on the data, group commit per `Ready` batch) or `--fsync=none` (benchmarks only, to separate protocol cost from disk cost; labelled unsafe). | Owner needs persistence of currentTerm/votedFor/log; fsync policy must appear next to every benchmark number. |
 | D8 | Reads go **through the Raft log** (baseline, trivially linearizable). Optional experiment E8: ReadIndex (dissertation 6.4), also Porcupine-checked. Leader leases are **not** built (they depend on bounded clock drift; the simulator injects drift). | Simplest correct thing first; the read-heavy benchmark then has an honest "before" number. |
-| D9 | No PreVote, no CheckQuorum, no membership change. Fixed membership per group. Known consequence (a rejoining partitioned node with a large term can disturb a healthy leader) is measured in optional E9 and listed under limits. | Scope; owner brief does not ask for them. |
+| D9 | No PreVote, no CheckQuorum, no membership change. Fixed membership per group. Known consequence (a rejoining partitioned node with a large term can disturb a healthy leader) is measured in optional E9 and listed under limits. | Scope: not needed for the goals of this project. |
 | D10 | KV operations: `Get`, `Put`, `Append`, `CAS(expect, new, create)`. State per key is `(value, exists)`. `Get` returns `(value, found)`. CAS on a missing key fails with `NO_KEY` unless `create`. | Get/Put/Append are required; CAS plus existence semantics are what the optional Maelstrom `lin-kv` workload needs, and they make the Porcupine model more discriminating. |
 | D11 | Sharding: 16 shards, `shard(key) = fnv32a(key) % 16`; config service is its own Raft group; **pull-based migration** with per-shard states `Serving / Pulling / BePulling / GCing`, one config change at a time (config N then N+1). Session (dedup) tables are per shard and migrate with the shard. | Standard design; own implementation; per-shard sessions keep exactly-once across moves. |
-| D12 | Real-process cluster: plain OS processes on localhost pinned with `taskset`, **no Docker** in this repo. | Brief allows either; processes avoid image builds and cpuset plumbing. Docker is not needed for correctness or benchmarks. |
+| D12 | Real-process cluster: plain OS processes on localhost pinned with `taskset`, **no Docker** in this repo. | Processes avoid image builds and cpuset plumbing. Docker is not needed for correctness or benchmarks. |
 | D13 | Real-process faults: `kill -9` and restart, plus a fault-injecting transport wrapper (`transport/faulty`) controlled over an `Admin` gRPC service (block links between node pairs, symmetric or one-way, add delay). No iptables, no root. | Partitions without privileges; still exercises real gRPC and real disk. |
 | D14 | Time constants (identical in sim and prod): tick 10 ms; election timeout uniformly random in [30, 60) ticks = 300-600 ms; heartbeat every 5 ticks = 50 ms. Configurable; E7 also runs [15, 30) ticks. | Host load is 15-40 so 150-300 ms risks spurious elections that would pollute benchmarks; both settings are reported. |
-| D15 | Maelstrom v0.2.4 as an independent check (M7) using the system JDK 17 (`/usr/bin/java`); skipped, with the reason written in the README, if graphviz/gnuplot cannot be had without touching the shared env (then use a separate small conda env, never modify `swecy`). | JDK is already on the host; brief says Maelstrom only if easy. |
+| D15 | Maelstrom v0.2.4 as an independent check (M7) using the system JDK 17 (`/usr/bin/java`); skipped, with the reason written in the README, if graphviz/gnuplot cannot be had without touching the shared env (then use a separate small conda env, never modify the shared env). | JDK is already on the host; Maelstrom is only worth it if it is easy. |
 
 ---
 
@@ -100,7 +100,7 @@ There is no dataset: the workload is generated (seeded). What matters is the too
 | protoc-gen-go v1.36.12, protoc-gen-go-grpc v1.6.2 | `go install` from the Go proxy | small | BSD-3 / Apache-2.0 | code generation | same |
 | Maelstrom v0.2.4 | github.com/jepsen-io/maelstrom releases | ~30 MB | EPL-1.0 | M7 only, downloaded to `tools/maelstrom/` (gitignored) | skip M7 and say so |
 | JDK 17 | `/usr/bin/java` (system) | - | GPL+CE | runs Maelstrom | conda-forge openjdk in a separate env |
-| graphviz, gnuplot | conda-forge, only if Maelstrom needs them | ~100-300 MB | various | Maelstrom plots | separate env `raft-kv-maelstrom`; never alter `swecy` |
+| graphviz, gnuplot | conda-forge, only if Maelstrom needs them | ~100-300 MB | various | Maelstrom plots | separate env `raft-kv-maelstrom`; never alter the shared env |
 | Raft paper, dissertation, Porcupine/Lowe/Horn-Kroening papers | raft.github.io, github.com/ongardie/dissertation, public papers | - | - | reading | - |
 
 Disk: well under the 15 GB cap (Go build cache aside). Everything big (`data/`, WALs, raw histories, `store/`) is gitignored. Raw run outputs go to `results/raw/` (gitignored); summarised CSV/JSON goes to `results/` (committed, each < 1 MB).
@@ -225,7 +225,7 @@ Per group state: `cur Config`, `prev Config`, per-shard `{state, kv map, session
 4. For each `GCing` shard the new owner sends `DeleteShard{cfgNum, shard}` to the old group; old group proposes `DeleteShard`, drops the data (state -> unowned) and acks; on ack the new owner proposes `ConfirmGC` -> `Serving`.
 5. Client ops: key's shard `Serving` in `cur` -> apply; owned but `Pulling/GCing`-pending -> `NOT_READY` (client retries later); not owned -> `WRONG_GROUP` (client refreshes config from the controller and re-routes). `GCing` shards already serve (data is present); only `Pulling` blocks.
 6. Everything that changes state is a log entry applied deterministically; background RPCs are only *triggers* and are idempotent (guarded by `cfgNum` and shard state).
-Fallback if time is short (brief): ship controller + static sharding (all `Join`s before traffic, no `Reconfig` after) and say in the README exactly what is missing.
+Fallback if time is short: ship controller + static sharding (all `Join`s before traffic, no `Reconfig` after) and say in the README exactly what is missing.
 
 ---
 
@@ -366,7 +366,7 @@ Every milestone ends with a commit (Conventional Commits, no trailers). "Full su
 | Sharded migration is the most intricate part and may slip | M5 fallback to controller + static sharding, said plainly (5.10). |
 | Real-process partitions are only application-level (no iptables) | documented; the simulator covers partitions at message level, real runs cover crashes, restarts, real fsync and real gRPC. `kill -9` is a process crash, not power loss; unsynced-write loss is simulated only. |
 | Go 1.27 toolchain or the race detector misbehaves | pin versions in `go.mod`; if `-race` cannot build, skip and say so. |
-| Maelstrom needs graphviz/gnuplot | M7 optional; separate env, never modify `swecy`; skip with reason otherwise. |
+| Maelstrom needs graphviz/gnuplot | M7 optional; separate env, never modify the shared env; skip with reason otherwise. |
 | Unbounded session table and no log-size cap on a single snapshot message | listed under limits; gRPC message limit 64 MiB. |
 
 **Limits to state in the README:** fixed membership (no dynamic reconfiguration), no PreVote/CheckQuorum, reads go through the log (unless E8), no cross-shard transactions, sessions never expire, single-chunk InstallSnapshot, localhost benchmarks on a shared 3-core slice.

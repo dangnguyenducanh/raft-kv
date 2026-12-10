@@ -1,6 +1,6 @@
 """Fills docs/README.tmpl.md with the numbers in results/ and writes README.md.
 
-    PYTHONNOUSERSITE=1 ~/miniconda3/envs/swecy/bin/python scripts/render_readme.py
+    PYTHONNOUSERSITE=1 python scripts/render_readme.py
 
 A placeholder `@@key@@` is replaced by the value of `key` in scripts/summarize_results.py
 (the same keys are in results/summary.txt); `@@file:results/x.md@@` pastes a generated table;

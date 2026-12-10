@@ -1,6 +1,6 @@
 """Summaries and plots from results/bench.csv and results/failover.csv.
 
-    PYTHONNOUSERSITE=1 ~/miniconda3/envs/swecy/bin/python scripts/make_plots.py [results_dir]
+    PYTHONNOUSERSITE=1 python scripts/make_plots.py [results_dir]
 
 Writes bench_summary.csv, failover_summary.csv, headline.json, throughput_latency.png and
 failover.png into the same directory.

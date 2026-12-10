@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tools/versions.env
-GO="${GO:-$HOME/miniconda3/envs/swecy/bin/go}"
+GO="${GO:-go}"
 
 if [ ! -x tools/protoc/bin/protoc ]; then
   mkdir -p tools/protoc

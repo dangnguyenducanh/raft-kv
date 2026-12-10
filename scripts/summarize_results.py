@@ -1,6 +1,6 @@
 """Prints every number the README quotes, computed from the files under results/.
 
-    PYTHONNOUSERSITE=1 ~/miniconda3/envs/swecy/bin/python scripts/summarize_results.py [results_dir] > results/summary.txt
+    PYTHONNOUSERSITE=1 python scripts/summarize_results.py [results_dir] > results/summary.txt
 
 Each line is `key: value`; the README names this script and these keys.
 """
@@ -101,6 +101,7 @@ def numbers(d):
         p("maelstrom.valid", int((m_.valid.astype(str).str.lower() == "true").sum()))
         p("maelstrom.ok_ops_total", int(m_.ok_ops.sum()))
         p("maelstrom.info_ops_total", int(m_.info_ops.sum()))
+        p("maelstrom.fail_ops_total", int(m_.fail_ops.sum()))
 
     # ---- E9 -------------------------------------------------------------------------------------
     if (d / "prevote_disruption.csv").exists():

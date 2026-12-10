@@ -5,7 +5,7 @@
 #   scripts/run_maelstrom.sh              12 runs of 60 s (partition nemesis every 5 s)
 #   RUNS=2 TIME_LIMIT=15 scripts/run_maelstrom.sh      a short smoke run
 # Needs Java 17 and, for Maelstrom's plots, graphviz and gnuplot. Those are put into a
-# separate conda environment (raft-kv-maelstrom); the shared swecy environment is not touched.
+# separate conda environment (raft-kv-maelstrom); the shared build environment is not touched.
 # Writes results/maelstrom.csv (appending: delete it before a fresh run).
 set -euo pipefail
 cd "$(dirname "$0")/.."

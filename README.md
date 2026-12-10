@@ -2,7 +2,7 @@
 
 A sharded, linearizable key-value store on a Raft implementation I wrote from the paper (Go), together with the test machinery I used to find out whether it is correct: a deterministic fault-injecting simulator, invariant checkers that watch the Raft safety properties on every event, Porcupine on every client history, deliberately broken variants ("mutants") to show the tests notice real bugs, and real-process chaos runs with `kill -9` and cut links.
 
-Everything below was measured on one shared host (24 cores, load average 30-80 from other users) with my processes pinned to three cores. Every number is computed from a file under `results/` by `scripts/render_readme.py` (this README is generated from `docs/README.tmpl.md`; `results/summary.txt` lists every value), and the command that writes each file is named next to the number.
+Everything below was measured on one shared host (24 cores, load average 27 to 102 from other users during the runs) with my processes pinned to three cores. Every number is computed from a file under `results/` by `scripts/render_readme.py` (this README is generated from `docs/README.tmpl.md`; `results/summary.txt` lists every value), and the command that writes each file is named next to the number.
 
 ## Results
 
@@ -17,7 +17,7 @@ Everything below was measured on one shared host (24 cores, load average 30-80 f
 | Migration loses nothing | simulator, same topology | 12 | 1,500 runs | every client writes its own key while shards move | **0 lost writes** | no shard was served by two groups at one configuration number; replicas of a group ended equal |
 | KV linearizability (Porcupine) | **real processes**, real WAL with fsync, real gRPC | 5 | 30 runs of 60 s | `kill -9` of random replicas, of the leader, of the whole group; leader isolated, group split, one-way link cuts | **30 Ok, 0 Illegal, 0 Unknown** | 20,784 operations, 659 kills (68 of a leader), 188 link faults |
 | Sharded KV linearizability (Porcupine) | **real processes** | 9 | 10 runs of 60 s | the same in all three groups, Join/Leave/Move during traffic | **10 Ok** | 7,484 operations, 124 kills |
-| lin-kv workload, checked by **Maelstrom** (Jepsen's checker, not my model) | real processes over Maelstrom's network | 3 | 12 runs of 60 s | network partitions every 5 s | **12 of 12 valid** | 12,625 completed operations; only the `partition` nemesis exists in Maelstrom 0.2.4 |
+| lin-kv workload, checked by **Maelstrom** (Jepsen's checker, not my model) | real processes over Maelstrom's network | 3 | 12 runs of 60 s | network partitions every 5 s | **12 of 12 valid** | 12,625 operations succeeded, 16,933 failed with a definite error and 716 ended indefinite (definite failures include reads of missing keys, compare-and-set mismatches and requests refused with "no leader known"; I did not split the 16,933 by cause); only the `partition` nemesis exists in Maelstrom 0.2.4 |
 | Rebalance property test | unit test | - | 10,000 random Join/Leave/Move sequences (a constant in `TestRebalanceProperties`) | - | balanced, minimal movement (brute-force minimum), deterministic in all | |
 | WAL fuzzing | go fuzz, one core | - | 60 s, 33,826 executions | arbitrary and bit-flipped logs | 0 failures | recovery always returns a prefix of what was written |
 
