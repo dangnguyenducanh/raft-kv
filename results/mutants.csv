@@ -5,3 +5,6 @@ M3,leader commits an earlier-term entry by counting replicas (Figure 8),true,Tes
 M4,"follower truncates its log on every AppendEntries, match or not",true,TestStateMachineSafety,StateMachineSafety,1,lossy,2,500
 M5,responses released before the fsync completes,true,TestDurabilityOfAcks,DurabilityOfAcks,2,crashes,10,500
 M6,vote granted without the up-to-date check,true,TestLeaderCompleteness,LeaderCompleteness,1,partitions,3,500
+M7,"no (client_id, seq) deduplication in the state machine",true,TestLinearizableKV,NotLinearizable,1,lossy,2,500
+M8,InstallSnapshot always discards the log suffix,true,TestLogMatching,SnapshotSuffix,98,chaos,684,500
+M9,Get served from the leader's local map without the log,true,TestLinearizableKV,NotLinearizable,2,partitions,10,500

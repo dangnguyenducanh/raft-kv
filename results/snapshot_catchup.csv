@@ -1,0 +1,3 @@
+nodes,seeds,scenario_ran,snapshots_installed_by_follower,linearizable_histories_ok,snapshot_threshold_bytes
+3,150,150,150,150,4096
+5,150,150,150,150,4096

@@ -3,7 +3,7 @@
 ## Status
 - [x] Spec written (`SPEC.md`), repo scaffold (`.gitignore`, `LICENSE`, `go.mod`/`go.sum`, `tools/`, `scripts/requirements.txt`).
 - [x] Step 1: Raft core, storage, transports, simulator, safety tests (M1 + M2). Details below.
-- [ ] Step 2: KV service, exactly-once, Porcupine, snapshots (M3 + M4)
+- [x] Step 2: KV service, exactly-once, Porcupine, snapshots (M3 + M4). Details below.
 - [ ] Step 3: Sharding and production runtime (M5 + M6 runtime/chaos)
 - [ ] Step 4: Benchmarks, optional extras, README (M6 benchmarks + M7 + M8)
 
@@ -60,6 +60,57 @@ Machine: shared host, cores 0-2 only, load average 30-40 from other users during
 
 ## What did not work (for the README)
 - **M3 under random faults.** With 500 seeds x the 5 random profiles (2500 runs, same checkers) M3 survived (`RAFTKV_NO_FIGURE8=1 RAFTKV_MUTANT_ONLY=M3 go test -tags mutants`). An earlier configuration (without the batch-size variation and the ghost-leader nemesis) found it once, at seed 347 (1734th run), which is luck, not coverage. Reason: a new leader appends its no-op at once and sends it together with older entries, so followers acknowledge the old entry and the no-op together and the commit counts the no-op; Figure 8 needs the old entry acknowledged alone (batch size 1), a leader killed before its no-op leaves (ghost entry of a higher term) and a second kill right after the old entry is counted. The scripted `figure8` profile reproduces exactly that and finds M3 in 18 runs.
+
+## Step 2: KV service, exactly-once, Porcupine, snapshots (M3 + M4)
+
+### What was built
+| Milestone | Where | Check |
+|-----------|-------|-------|
+| M3 KV state machine | `internal/kv` (Get/Put/Append/CAS, `(value, exists)`, sessions `{lastSeq, lastReply}`, deterministic snapshot with sorted keys and sessions) | unit tests: put/get/append, empty value exists, CAS cases, session dedup, malformed command ignored, snapshot round trip, corrupt snapshot rejected |
+| M3 host | `internal/rsm` (pending table `index -> (term, reply)`, apply, `MaybeCompact`, `Check` after every event) | reply only after apply; reply `NOT_LEADER` when another term's entry holds the index or the leader was deposed; compaction when the log exceeds the threshold |
+| M3 client | `internal/client` (event-driven clerk: same `(client_id, seq)` on every retry, follows hints, one outstanding request) | 4 tests |
+| M3 checker | `internal/linz` (Porcupine model partitioned by key, JSON dump, HTML visualisation) | the model rejects stale reads, lost updates, double append, wrong CAS outcomes |
+| M3 workload | `internal/sim/kvload.go` (5-8 closed-loop clients, Get/Put/Append/CAS, client links drop and duplicate in the lossy profiles, history recorded as call/return times) | `TestLinearizableKV` |
+| M4 snapshots | `raft.Compact`/`InstallSnapshot` (step 1 core), snapshot in `kv`, `rsm.MaybeCompact`, 4 KiB threshold in the simulator | `TestSnapshotCatchUp`, `TestLinearizableKV` with 4 KiB |
+| M4 catch-up | `internal/sim/catchup.go` (profile `catchup`: cut off a follower until the others compacted past it, reconnect) | follower's own counter + all stores and state hashes equal |
+| mutants | M7 no dedup, M8 InstallSnapshot discards the suffix, M9 Get from the leader's local map | `results/mutants.csv` |
+
+### Measured results (step 2)
+Machine: shared host, cores 0-2 only, `taskset -c 0-2 go test -p 3 -parallel 3`, load average 28-46 (45.5 at the end of the sweep), Go 1.27.5. Command: `RAFTKV_SEEDS=3000 RAFTKV_KV_SEEDS=300 RAFTKV_CATCHUP_SEEDS=300 scripts/run_tests_full.sh` (log in `logs/full_suite.log`, not committed).
+
+- **Linearizability** (`results/linearizability.csv`, 4200 rows): 300 seeds x 7 profiles (calm, lossy, partitions, crashes, chaos, figure8, catchup) x 2 snapshot settings (1 MiB = never compacts, 4 KiB); 3 nodes in 1800 runs, 5 nodes in 2400. **4200 histories, 4200 `Ok`, 0 `Illegal`, 0 `Unknown`** (SPEC: >= 1000 plus >= 500 with 4 KiB). History size 299-638 operations (median 459); checker time median 0.48 ms, 99th percentile 16.4 ms, max 27.1 ms.
+- **Retry across a leader change**: 3000 of 4200 histories (71 %; SPEC: >= 20 %). Per profile the median run has 31-47 such retried operations in chaos, crashes, figure8, partitions; calm and lossy have no leader change by construction (0).
+- **Compaction**: all 2100 runs at 4 KiB compacted at least once (35,493 compactions in total, median 4 per run); 0 at 1 MiB, as intended. InstallSnapshot messages installed in 4 KiB runs: see the `snapshots_installed` column (e.g. 397 in partitions, 378 in figure8).
+- **`TestSnapshotCatchUp`**: 300 seeds (150 with 3 nodes, 150 with 5): the scenario happened in 300 of 300, the cut-off follower installed a snapshot in 300 of 300 (own counter), stores and state hashes equal in all, histories `Ok` (`results/snapshot_catchup.csv`). SPEC: >= 200.
+- **Mutants** (`results/mutants.csv`, budget 500 seeds): M7 detected after 2 runs (lossy, seed 1, Porcupine `Illegal`), M9 after 10 runs (partitions, seed 2, Porcupine `Illegal`), M8 after 684 runs (seed 98, profile chaos, i.e. within the first 98 of 500 seeds; detected by the `SnapshotSuffix` invariant of the checker, not by Porcupine). M1-M6 unchanged from step 1 (all within 18 runs). M8 also fails the unit test `TestCompactAndInstallSnapshot` in `internal/raft` (`RAFTKV_MUTANT=M8 go test -tags mutants ./internal/raft`).
+- **Safety suites of step 1 still green** with the step 2 code (workload, checker changes): 18,000 runs per test, 0 violations in all seven classes; whole `go test ./...` 373 s at load average 45 (limit 900 s). Mutant run 30 s. `TestKVDeterminism`: 60 KV runs twice, identical trace hashes and histories.
+- **Crash during compaction/snapshot write** (M4 c): `simstore` `TestCrashDuringCompaction` (every crash point of the simulated store) and `wal` `TestCrashAtEveryStepOfSnapshotWrite` (kills at each step of the real snapshot write and WAL rewrite, both suffix cases). **Log size bound** (M4 e): `wal` `TestLogSizeStaysBelowThresholdPlusBatch`, 100k operations.
+- gofmt, `go vet ./...` (also `-tags mutants`), `scripts/lint_determinism.sh` clean.
+
+### Decisions (step 2)
+- **Seven KV profiles** = the six of step 1 plus `catchup` (the scripted lagging-follower scenario). Every seed runs all seven, twice (1 MiB and 4 KiB). `go test ./...` uses 10 seeds, the full run 300 (`RAFTKV_KV_SEEDS`).
+- **A history is checked only when all its operations returned.** The liveness check demands that; an operation that never returned would need the "may or may not have happened" modelling, and a run where clients are stuck is already a failure (Liveness), so no pending operations enter Porcupine.
+- **Reads go through the log** (D8 unchanged): a Get is a command. M9 is the contrast.
+- **`STALE` reply for `seq < lastSeq`**: the client has moved on, so the answer is never used; it is not cached because only the last reply per client is kept.
+- **Snapshot encoding** starts with a simulator-only header `[applied index, state hash]` followed by the store, so the catch-up check can compare state hashes.
+- **M8 is detected by an invariant, not end to end.** The case it needs (a follower that already holds entries beyond the snapshot receives an InstallSnapshot) happened in 12 of 2100 runs at 4 KiB, and Porcupine never noticed it in 500 seeds x 7 profiles. The checker's `SnapshotSuffix` check (Figure 13 rule 6) makes it visible at the first occurrence (seed 98). The case is kept as a regression seed (`testdata/regress_seeds.json`).
+- Sequence of `results/` files written by one command (`scripts/run_tests_full.sh`): safety.csv, linearizability.csv, snapshot_catchup.csv, mutants.csv.
+
+### Problems and what did not work (step 2)
+- No Raft or KV bug has been found by Porcupine or the checkers in the final code (0 `Illegal` in 4200 histories). I cannot say more than that: the simulator is a model of the network and the disks, and M7/M9 show the checks bite.
+- M8 end to end: see decision above. 500 seeds of Porcupine alone would not have caught it; this is worth a line in the README "What didn't work".
+- The `retried_across_leader_change` counter is saturated in the fault profiles (nearly every run has it), so the 71 % mostly measures which profiles have leader changes, not how hard retries are exercised. I report it as the SPEC asks and say so.
+- Not done in this step (belongs to later steps): production runtime and real-process Porcupine runs (`N_real`), sharding.
+
+### Commands (step 2)
+```
+. scripts/env.sh
+go test ./...                                                  # quick: 10 KV seeds, 25 safety seeds
+RAFTKV_SEEDS=3000 RAFTKV_KV_SEEDS=300 RAFTKV_CATCHUP_SEEDS=300 scripts/run_tests_full.sh
+RAFTKV_REPLAY_KV=chaos:98:4096 go test ./internal/sim -run TestReplayKV -v -count=1   # replay one KV run
+go test -tags mutants ./internal/sim -run TestMutantsDetected -v
+RAFTKV_MUTANT=M8 go test -tags mutants ./internal/raft          # unit test notices M8
+```
 
 ## Facts checked while writing the spec (2026-12-10)
 - protoc 37.0 zip, Maelstrom v0.2.4 tarball, raft.pdf, Porcupine README all reachable (HTTP 200).

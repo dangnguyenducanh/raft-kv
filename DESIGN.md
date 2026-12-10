@@ -1,6 +1,6 @@
 # DESIGN
 
-How the Raft core works, what it persists and when, and where I deviate from the paper. This is the first version (step 1: core, storage, transports, simulator); the KV service, snapshots of the KV, sharding and the production host are added to it by the later steps.
+How the Raft core works, what it persists and when, and where I deviate from the paper. This is the second version (steps 1 and 2: core, storage, transports, simulator, KV service, snapshots); sharding and the production host are added by the later steps.
 
 Sources: Ongaro and Ousterhout, "In Search of an Understandable Consensus Algorithm" (USENIX ATC 2014, extended version raft.pdf), Figure 2 (rules), Figure 13 (InstallSnapshot), sections 5.1-5.4, 7, 8. Every handler in `internal/raft/raft.go` carries a comment `Fig.2 <RPC> receiver impl. <n>` for each rule it implements.
 
@@ -78,4 +78,23 @@ Properties checked after every event (`internal/sim/checker.go`): election safet
 
 ## 8. Mutants
 
-A build with `-tags mutants` reads `RAFTKV_MUTANT` and breaks one rule on purpose (`internal/raft`): M1 votedFor not persisted, M2 currentTerm not persisted, M3 commit of earlier-term entries by counting replicas, M4 truncate on every AppendEntries, M5 messages released before the fsync finishes, M6 vote without the up-to-date check. M8 (InstallSnapshot always discards the log suffix) is already in the code for step 2. `results/mutants.csv` lists which test class noticed each one and after how many runs.
+A build with `-tags mutants` reads `RAFTKV_MUTANT` and breaks one rule on purpose (`internal/raft`): M1 votedFor not persisted, M2 currentTerm not persisted, M3 commit of earlier-term entries by counting replicas, M4 truncate on every AppendEntries, M5 messages released before the fsync finishes, M6 vote without the up-to-date check. M7 (the KV state machine does not deduplicate), M8 (InstallSnapshot always discards the log suffix) and M9 (a Get is answered from the leader's local map without the log) belong to the KV layer. `results/mutants.csv` lists which test noticed each one and after how many runs.
+
+## 9. The KV service on top (steps 1 and 2)
+
+```
+Clerk (client)  --Request{client_id, seq, op}-->  kv.Server.HandleClient
+                                                       |  Submit(marshalled request)
+                                                  rsm.Server  --Propose-->  raft.Raft
+                                                       |  after the entry commits and is applied
+                                                  kv.Store.Apply  --reply-->  Clerk
+```
+
+* **A reply means "committed".** `rsm.Submit` calls `Propose`, remembers `index -> (term, reply)` and answers only when `ApplyEntry` reaches that index. The reply is given a result only if the entry that committed at the index has the term the request was proposed in: a log has at most one entry per `(index, term)` (section 5.3), so a different term means a different command won that slot. A leader that is deposed (`Check` after every event) or a request overwritten by a newer leader gets `NOT_LEADER` with a hint, and the client retries.
+* **Exactly-once** (section 8 of the paper). Each client has an id and a sequence number, one outstanding request at a time. `kv.Store` keeps `sessions[client] = {lastSeq, lastReply}` and the table is part of the snapshot. `seq == lastSeq` returns the cached reply, `seq < lastSeq` is `STALE` (the client moved on), `seq > lastSeq` executes. All attempts of one request use the same `(client_id, seq)`, so a request that is proposed twice (a retry after a timeout, a duplicated network message, a retry after a leader change) is applied once. Mutant M7 removes the check and Porcupine rejects the history. Limit: the table never shrinks.
+* **Reads go through the log** (D8). A Get is a log entry like any other, so it is ordered with the writes and needs no lease or ReadIndex. Mutant M9 answers a Get at once from the leader's map; a leader that was cut off and does not know it yet returns stale data and Porcupine rejects the history.
+* **Client**: `client.Clerk` is a small state machine driven by `Env.Send` and `Env.After`. Timeout (1 s, virtual) goes to another replica, `NOT_LEADER` goes to the hinted leader after 30 ms (or to the next replica without a hint). It never reads a clock.
+* **Snapshots** (section 7): `rsm.MaybeCompact` runs after `Advance`; when the retained log exceeds the threshold (4 KiB in the simulator, 1 MiB in production) it takes `StateMachine.Snapshot()` and calls `raft.Compact(applied, snapshot)`. The snapshot is `[applied index, state hash]` (a simulator-only header) followed by the store: keys sorted, then sessions sorted by client id, so equal states give equal bytes. A follower that has fallen behind the leader's snapshot gets `InstallSnapshot`, restores the store from it and continues with the entries after it.
+* **How a history is checked.** Each client records `(call time, return time, input, output)` of every operation; a retry is part of the one operation. After the run `linz.Check` asks Porcupine whether the history is linearizable with respect to the sequential KV specification (per key, in parallel with all other keys, see `linz/model.go`). A history is only checked when all operations completed, which the liveness check demands (an operation that never returned would have to be modelled as "may or may not have happened").
+* **Catch-up scenario** (`internal/sim/catchup.go`): one follower is cut off until every other node has compacted past its last index, then reconnected. The final check requires that it installed at least one snapshot (its own counter) and that all key-value stores and state hashes are equal.
+* **Fig. 13 rule 6 as an invariant.** `checker.checkLog` verifies for each single InstallSnapshot that a follower which already had the snapshot's last entry keeps the entries after it. This case is rare (see `results/linearizability.csv`, column `snapshot_suffix_kept`), and the end-to-end checks did not notice mutant M8 in 500 seeds x 7 profiles, so the invariant is what makes M8 visible.
