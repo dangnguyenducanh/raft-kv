@@ -1,0 +1,28 @@
+{
+  "conditions": "5 replica processes, fsync=sync, 128 B values, 10000 keys, 90% Put / 10% Get, open loop at 70% of the closed-loop peak, localhost gRPC",
+  "reps": 3,
+  "target_rate_ops_s": 3662.843,
+  "throughput_ops_s": {
+    "median": 3661.283,
+    "min": 3647.067,
+    "max": 3665.533
+  },
+  "p99_ms": {
+    "median": 1355.785,
+    "min": 1029.359,
+    "max": 2666.902
+  },
+  "p50_ms": {
+    "median": 164.89,
+    "min": 91.419,
+    "max": 171.037
+  },
+  "p99_relative_spread": 1.207819086359563,
+  "errors": 0,
+  "term_bumps": 7,
+  "load_end": [
+    "43.68 45.71 47.46",
+    "48.37 47.44 47.85",
+    "49.69 48.06 47.98"
+  ]
+}

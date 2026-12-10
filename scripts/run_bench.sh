@@ -2,7 +2,7 @@
 # Benchmarks of real processes (SPEC 8 and 9, E6 and E7). Replica processes run
 # on cores 0-1, the load generator on core 2.
 #   scripts/run_bench.sh                      everything (about 100 minutes on a quiet machine)
-#   STAGES="failover" scripts/run_bench.sh    only some stages: system closed open failover
+#   STAGES="failover" scripts/run_bench.sh    only some stages: system closed open openlow opennone failover
 #   REPS=1 MEASURE=5s WARM=2s scripts/run_bench.sh      a short smoke run (use OUT_DIR=results/raw)
 # Writes results/system.txt, fsync_probe.txt, bench.csv, failover.csv (appending: delete the
 # files before a fresh run). Repetitions are the outer loop, so every configuration is measured
@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/env.sh
 REPS="${REPS:-3}" WARM="${WARM:-5s}" MEASURE="${MEASURE:-30s}" OPEN_MEASURE="${OPEN_MEASURE:-60s}" TRIALS="${TRIALS:-20}"
-STAGES="${STAGES:-system closed open failover}" OUT_DIR="${OUT_DIR:-results}"
+STAGES="${STAGES:-system closed open openlow opennone failover}" OUT_DIR="${OUT_DIR:-results}"
 SRV="0,1" GEN="2"
 mkdir -p bin logs data "$OUT_DIR"
 go build -o bin/kvserver ./cmd/kvserver
@@ -62,6 +62,29 @@ if stage open; then
        --warm "$WARM" --measure "$OPEN_MEASURE" --rep "$rep" --out "$OUT_DIR/bench.csv" 2>&1 | tee -a logs/bench.log
     $B --mode open --nodes 3 --fsync sync --mix write --peak-from "$OUT_DIR/bench.csv" \
        --warm "$WARM" --measure "$OPEN_MEASURE" --rep "$rep" --out "$OUT_DIR/bench.csv" 2>&1 | tee -a logs/bench.log
+  done
+fi
+
+if stage openlow; then
+  # not the headline: the same open-loop run at 30 % and 50 % of the peak, because at 70 % the
+  # 2-core cluster is saturated and the tail is dominated by queueing and spurious elections
+  for rep in $(seq 1 "$REPS"); do
+    for frac in 0.3 0.5; do
+      log "openlow rep=$rep fraction=$frac"
+      $B --mode open --nodes 5 --fsync sync --mix write --peak-from "$OUT_DIR/bench.csv" --fraction "$frac" \
+         --warm "$WARM" --measure "$OPEN_MEASURE" --rep "$rep" --out "$OUT_DIR/bench.csv" 2>&1 | tee -a logs/bench.log
+    done
+  done
+fi
+
+if stage opennone; then
+  # protocol cost without the shared disk: 5 nodes, fsync none, open loop at 30 % and 70 % of that configuration's peak
+  for rep in $(seq 1 "$REPS"); do
+    for frac in ${NONE_FRACTIONS:-0.3 0.7}; do
+      log "opennone rep=$rep fraction=$frac"
+      $B --mode open --nodes 5 --fsync none --mix write --peak-from "$OUT_DIR/bench.csv" --fraction "$frac" \
+         --warm "$WARM" --measure "$OPEN_MEASURE" --rep "$rep" --out "$OUT_DIR/bench.csv" 2>&1 | tee -a logs/bench.log
+    done
   done
 fi
 

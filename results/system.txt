@@ -1,0 +1,12 @@
+date: 2026-12-10T18:32:04+07:00
+cpu: Intel(R) Core(TM) Ultra 9 285K
+host cores: 24; replica processes pinned to cores 0,1, load generator to core 2 (taskset)
+kernel: Linux 6.8.0-149-generic
+go: go version go1.27.5 linux/amd64
+memory: 156 GiB total
+data filesystem: ext4, 3,6T total, 99% used
+load average at start: 40.55 34.03 27.74 (the host is shared with other users)
+GOMAXPROCS: unset (Go uses the number of pinned cores: 2 for the replicas, 1 for the load generator)
+snapshot threshold: 1 MiB (default), election ticks [30,60) of 10 ms, heartbeat 5 ticks
+workload: 10000 keys, uniform, values 128 B (and 1 KiB series), reads go through the Raft log
+fsync probe (128-byte append + fsync): mean 4.29 ms, median 3.76 ms, p99 18.23 ms, max 24.69 ms, load average 40.55 34.03 27.74

@@ -1,0 +1,15 @@
+rep=1 nodes=3 fsync=sync 2026-12-10T18:32:05+07:00 fsync probe (128-byte append + fsync, 300 times): mean 3.45 ms, median 3.57 ms, p99 7.33 ms, max 7.92 ms, load average 40.55 34.03 27.74
+rep=1 nodes=3 fsync=none 2026-12-10T18:40:02+07:00 fsync probe (128-byte append + fsync, 300 times): mean 22.47 ms, median 19.47 ms, p99 59.44 ms, max 274.66 ms, load average 97.46 77.08 50.20
+rep=1 nodes=5 fsync=sync 2026-12-10T18:47:54+07:00 fsync probe (128-byte append + fsync, 300 times): mean 27.49 ms, median 24.65 ms, p99 91.39 ms, max 121.24 ms, load average 60.84 67.00 56.21
+rep=1 nodes=5 fsync=none 2026-12-10T18:56:22+07:00 fsync probe (128-byte append + fsync, 300 times): mean 33.52 ms, median 29.98 ms, p99 122.42 ms, max 137.41 ms, load average 66.75 66.85 59.91
+rep=2 nodes=3 fsync=sync 2026-12-10T19:04:15+07:00 fsync probe (128-byte append + fsync, 300 times): mean 12.54 ms, median 11.33 ms, p99 44.70 ms, max 86.53 ms, load average 54.31 54.45 56.11
+rep=2 nodes=3 fsync=none 2026-12-10T19:12:36+07:00 fsync probe (128-byte append + fsync, 300 times): mean 19.88 ms, median 19.66 ms, p99 36.54 ms, max 191.46 ms, load average 57.18 52.85 54.21
+rep=2 nodes=5 fsync=sync 2026-12-10T19:20:26+07:00 fsync probe (128-byte append + fsync, 300 times): mean 14.03 ms, median 13.57 ms, p99 25.03 ms, max 54.40 ms, load average 50.48 53.39 54.23
+rep=2 nodes=5 fsync=none 2026-12-10T19:28:48+07:00 fsync probe (128-byte append + fsync, 300 times): mean 17.50 ms, median 16.01 ms, p99 44.11 ms, max 116.41 ms, load average 58.18 51.02 52.17
+rep=3 nodes=3 fsync=sync 2026-12-10T19:36:38+07:00 fsync probe (128-byte append + fsync, 300 times): mean 26.11 ms, median 15.67 ms, p99 156.41 ms, max 311.88 ms, load average 59.63 59.83 56.28
+rep=3 nodes=3 fsync=none 2026-12-10T19:44:50+07:00 fsync probe (128-byte append + fsync, 300 times): mean 13.96 ms, median 12.12 ms, p99 46.00 ms, max 80.82 ms, load average 42.98 48.57 52.09
+rep=3 nodes=5 fsync=sync 2026-12-10T19:52:50+07:00 fsync probe (128-byte append + fsync, 300 times): mean 14.63 ms, median 12.71 ms, p99 60.86 ms, max 141.00 ms, load average 48.06 45.83 49.10
+rep=3 nodes=5 fsync=none 2026-12-10T20:01:07+07:00 fsync probe (128-byte append + fsync, 300 times): mean 24.65 ms, median 21.36 ms, p99 86.77 ms, max 154.06 ms, load average 45.54 47.78 48.49
+open rep=1 2026-12-10T20:08:57+07:00 fsync probe (128-byte append + fsync, 300 times): mean 8.50 ms, median 7.15 ms, p99 34.01 ms, max 41.80 ms, load average 39.72 45.58 47.56
+open rep=2 2026-12-10T20:11:38+07:00 fsync probe (128-byte append + fsync, 300 times): mean 16.33 ms, median 13.58 ms, p99 50.21 ms, max 67.33 ms, load average 51.42 47.37 47.87
+open rep=3 2026-12-10T20:14:37+07:00 fsync probe (128-byte append + fsync, 300 times): mean 19.98 ms, median 17.73 ms, p99 68.80 ms, max 100.85 ms, load average 52.79 48.34 48.08

@@ -60,7 +60,7 @@ for (n, m, f), x in cl.groupby(["nodes", "mix", "fsync"]):
     pick.append(best)
 cond = pd.DataFrame(pick).sort_values(["mix", "nodes", "fsync", "clients"], ascending=[False, True, False, True])
 rows = [fmt_row(r) for _, r in cond.iterrows()]
-rows += [fmt_row(r) for _, r in summ[summ["mode"] == "open"].sort_values(["nodes"], ascending=False).iterrows()]
+rows += [fmt_row(r) for _, r in summ[summ["mode"] == "open"].sort_values(["nodes", "target_rate"], ascending=[False, True]).iterrows()]
 (d / "bench_table_short.md").write_text(HDR + "\n" + "\n".join(rows) + "\n")
 
 # ---- headline: open loop, 5 nodes, fsync sync, write-heavy -----------------------------
@@ -99,11 +99,18 @@ for ax, mix, title in ((axes[0], "write", "write-heavy (90% Put)"), (axes[1], "r
                 if fsync == "sync" and nodes == 5:
                     ax.annotate(int(r.clients), (r.thr_median, r.p99_median), textcoords="offset points", xytext=(4, 4), fontsize=7, color=color)
     if mix == "write":
-        o = summ[(summ.headline == 1)]
-        if len(o):
-            ax.errorbar(o.thr_median, o.p99_median, xerr=[o.thr_median - o.thr_min, o.thr_max - o.thr_median],
-                        yerr=[o.p99_median - o.p99_min, o.p99_max - o.p99_median], color="#D55E00", marker="*", ms=14, ls="none",
-                        capsize=3, label="headline: 5 nodes, sync, open loop at 70% of peak", zorder=5)
+        o = summ[(summ["mode"] == "open") & (summ.nodes == 5)]
+        for _, r in o.iterrows():
+            hl_ = r.headline == 1
+            nosync = r.fsync == "none"
+            peak_ = closed[(closed.mix == "write") & (closed.nodes == 5) & (closed.fsync == r.fsync)].thr_median.max()
+            col = "#D55E00" if hl_ else ("#009E73" if nosync else "#CC79A7")
+            ax.errorbar([r.thr_median], [r.p99_median], xerr=[[r.thr_median - r.thr_min], [r.thr_max - r.thr_median]],
+                        yerr=[[r.p99_median - r.p99_min], [r.p99_max - r.p99_median]], color=col,
+                        marker="*" if hl_ else "D", ms=14 if hl_ else 6, ls="none", capsize=3, zorder=5,
+                        label=("headline: 5 nodes, sync, open loop at 70% of peak" if hl_ else
+                               (f"open loop, 5 nodes, fsync={r.fsync}, {r.target_rate / peak_:.0%} of its peak")))
+
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlabel("achieved throughput (ops/s)")
@@ -111,11 +118,11 @@ for ax, mix, title in ((axes[0], "write", "write-heavy (90% Put)"), (axes[1], "r
     ax.grid(True, which="both", alpha=0.25)
 axes[0].set_ylabel("p99 latency (ms, log)")
 h, l = axes[0].get_legend_handles_labels()
-fig.legend(h, l, loc="lower center", ncol=3, fontsize=8, frameon=False)
+fig.legend(h, l, loc="lower center", ncol=3, fontsize=7, frameon=False)
 nreps = int(summ.reps.max())
-fig.suptitle(f"raft-kv, closed loop, 128 B values (numbers on the 5-node sync curve = client concurrency); bars = min-max of {nreps} repetitions\n"
+fig.suptitle(f"raft-kv, 128 B values; lines = closed loop (numbers on the 5-node sync curve = client concurrency), diamonds and star = open loop; bars = min-max of {nreps} repetitions\n"
              "shared 24-core host, replicas on 2 pinned cores, load generator on 1; host load average 30-80", fontsize=9)
-fig.tight_layout(rect=[0, 0.08, 1, 0.95])
+fig.tight_layout(rect=[0, 0.14, 1, 0.95])
 fig.savefig(d / "throughput_latency.png", dpi=140)
 plt.close(fig)
 
