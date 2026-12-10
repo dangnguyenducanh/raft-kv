@@ -2,7 +2,7 @@
 
 A sharded, linearizable key-value store on my own Raft implementation in Go, tested by a deterministic fault-injecting simulator and checked with Porcupine.
 
-This file is the contract the build agents follow. If the code and this file disagree, fix one of them in the same commit and note it in PROGRESS.md "Decisions".
+This file is the contract I build against. If the code and this file disagree, fix one of them in the same commit and note it in PROGRESS.md "Decisions".
 
 Contents: 1 Goal and design walkthrough, 2 Decisions, 3 Architecture, 4 Data, targets and tools, 5 Method, 6 Repo layout, 7 Milestones, 8 Measurement plan for the headline numbers, 9 Experiments, results table, key plot, 10 Resource plan, 11 Risks, 12 Build steps.
 
