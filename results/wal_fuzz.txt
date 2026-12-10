@@ -1,0 +1,4 @@
+FuzzOpen, 60 s, 1 core; load average at end: 32.03 21.65 20.87; 2026-12-10
+fuzz: elapsed: 1m0s, execs: 33826 (464/sec), new interesting: 1 (total: 9)
+PASS
+ok  	github.com/dangnguyenducanh/raft-kv/internal/storage/wal	60.851s
