@@ -56,6 +56,15 @@ type Params struct {
 	// KV runs the key-value service with Porcupine-checkable client histories
 	// instead of the opaque-command workload of the Raft safety suite.
 	KV bool
+	// Sharded runs the multi-group topology of SPEC M5 (controller + 3 replica
+	// groups) with a sharded KV workload instead of one group.
+	Sharded bool
+	// OwnKeys (sharded runs): instead of the shared random workload every client
+	// Puts increasing values to a key of its own, and the final check demands
+	// that each key holds exactly the last value its client had acknowledged.
+	// A direct "no acknowledged write is lost in a migration" test that does not
+	// rely on Porcupine.
+	OwnKeys bool
 	// SnapBytes is the log size above which a KV replica snapshots (the
 	// simulator uses 4096; 0 = never compact).
 	SnapBytes int
@@ -98,6 +107,10 @@ type Stats struct {
 	KVRetryCross int // retried operations during which a new leader was elected
 
 	SnapSuffixKept int // InstallSnapshot messages that arrived at a follower holding log entries beyond the snapshot (Fig.13 rule 6 case)
+
+	Migrations int // distinct (config, shard) installs in a sharded run
+	Configs    int // configurations the controller created
+	Reconfigs  int // Join/Leave/Move operations completed by the driver
 
 	CatchupRan       int // 1 if the catch-up scenario ran: every other node had compacted past the cut-off follower
 	CatchupInstalled int // snapshots the cut-off follower installed

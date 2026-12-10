@@ -18,5 +18,14 @@
     "kv": true,
     "snap_bytes": 4096,
     "note": "first seed (of 3500 KV runs) in which an InstallSnapshot reaches a follower that already holds entries beyond the snapshot; mutant M8 drops them here and the SnapshotSuffix check notices; the correct code keeps them"
+  },
+  {
+    "test": "TestMigrationNoLoss",
+    "seed": 264,
+    "profile": "partitions",
+    "sharded": true,
+    "own_keys": true,
+    "snap_bytes": 4096,
+    "note": "REAL RAFT BUG found by the sharded simulator. Old code: this run exceeded the 1M event budget at 9.5 s of virtual time, with 63k and 130k messages queued at the leader and one follower of group 1 while the third replica was partitioned and waiting for a snapshot. Bisected: making commitNotSent ignore followers that wait for a snapshot cures the seed (and broadcast now only sends when there is something to say). I could not build a leader-only unit test that reproduces the storm; this seed is the regression test."
   }
 ]

@@ -1,6 +1,6 @@
 # DESIGN
 
-How the Raft core works, what it persists and when, and where I deviate from the paper. This is the second version (steps 1 and 2: core, storage, transports, simulator, KV service, snapshots); sharding and the production host are added by the later steps.
+How the Raft core works, what it persists and when, and where I deviate from the paper. This is the third version (core, storage, transports, simulator, KV service, snapshots, sharding, production host); the benchmarks are added by the last step.
 
 Sources: Ongaro and Ousterhout, "In Search of an Understandable Consensus Algorithm" (USENIX ATC 2014, extended version raft.pdf), Figure 2 (rules), Figure 13 (InstallSnapshot), sections 5.1-5.4, 7, 8. Every handler in `internal/raft/raft.go` carries a comment `Fig.2 <RPC> receiver impl. <n>` for each rule it implements.
 
@@ -98,3 +98,30 @@ Clerk (client)  --Request{client_id, seq, op}-->  kv.Server.HandleClient
 * **How a history is checked.** Each client records `(call time, return time, input, output)` of every operation; a retry is part of the one operation. After the run `linz.Check` asks Porcupine whether the history is linearizable with respect to the sequential KV specification (per key, in parallel with all other keys, see `linz/model.go`). A history is only checked when all operations completed, which the liveness check demands (an operation that never returned would have to be modelled as "may or may not have happened").
 * **Catch-up scenario** (`internal/sim/catchup.go`): one follower is cut off until every other node has compacted past its last index, then reconnected. The final check requires that it installed at least one snapshot (its own counter) and that all key-value stores and state hashes are equal.
 * **Fig. 13 rule 6 as an invariant.** `checker.checkLog` verifies for each single InstallSnapshot that a follower which already had the snapshot's last entry keeps the entries after it. This case is rare (see `results/linearizability.csv`, column `snapshot_suffix_kept`), and the end-to-end checks did not notice mutant M8 in 500 seeds x 7 profiles, so the invariant is what makes M8 visible.
+
+## 10. Sharding (step 3)
+
+```
+Clerk (ShardClerk) --Request--> any replica of the group that owns shard(key)
+                                  shardkv.Server -> rsm -> raft, state machine shardkv.SM
+shardkv.Server (leader only, every 50 ms):
+   QUERY_LOCAL(cur+1) --> controller replica      (no log write: configurations are immutable)
+   FetchShard         --> old owner, any replica  (data of a BePulling shard is frozen)
+   DeleteShard        --> old owner leader        (goes through the old owner's log)
+```
+
+* **Controller** (`internal/shardctrler`): a state machine on its own Raft group holding `configs[0..n]`. `Join`, `Leave`, `Move` create `n+1`; `Query` through the log is linearizable; `QUERY_LOCAL` reads the replica's own copy (used by polling and routing, where a stale answer only costs a retry). `Rebalance` is deterministic, balanced (max - min <= 1) and moves the minimum number of shards. A property test checks all three on 10,000 random Join/Leave/Move sequences, with the minimum computed by brute force over every choice of which groups get the extra shard. Join/Leave/Move use the same `(client_id, seq)` dedup as the KV, so a retried Join does not create two configurations.
+* **Shard states** (`internal/shardkv/sm.go`): `Invalid`, `Serving`, `Pulling`, `BePulling`, `GCing`. Only a log entry changes them: `Reconfig(cfg)`, `InstallShard`, `DeleteShard`, `ConfirmGC`. `Reconfig` is applied only for number `cur+1` and only when every shard is `Serving` or `Invalid`, so a chain of moves never skips a step and two migrations never overlap.
+* **Per-shard sessions.** Every shard is a `kv.Store`: its keys and the `(client_id, seq)` table of the requests executed *for that shard* move together. A request that was executed at the old owner and retried at the new one is answered from the migrated session instead of running again (unit test `TestShardLifecycle`, mutant M10).
+* **WRONG_GROUP and NOT_READY are not recorded in any session**, because the request did not run; the client may retry the same `(client_id, seq)` anywhere.
+* **Why `FetchShard` can be answered by any replica.** A `BePulling` shard accepts no request, so from the moment the group applied the configuration its data and sessions are fixed; every replica that has applied it holds the same bytes. The leader-only rule of the SPEC is not needed for safety, so any replica answers and the new owner just asks the next server.
+* **Why polling does not write to the log.** The first version polled with a log `Query` every 50 ms from each group's leader; the idle controller then grew 60 entries per second and replicas never settled to the same applied index. A configuration, once committed, never changes, so any replica may answer from its own copy; a lagging replica answers with an older number, which the poller ignores.
+* **Limit.** A configuration that leaves a shard unassigned (gid 0) drops its data. The tests never remove the last group.
+
+The multi-group simulator (`internal/sim/shardsim.go`) runs a controller group and three replica groups, 3 replicas each, on one virtual clock with faults in any group (crash, power loss, split inside a group, isolated leader, two groups cut from each other, message loss) while a driver issues Join/Leave/Move and 5-8 clients run. It checks: a group executes a request only for a shard that the controller's configuration (a global ledger) gives to it, and no shard is served by two groups at one configuration number; controller replicas agree; after the final heal every group reaches the last configuration, each shard is `Serving` in exactly its owner and `Invalid` elsewhere, and the replicas of a group have equal state machines; every client finishes; the history, which ends with a read of every key after all faults have healed, is linearizable (Porcupine); and, in the own-key workload, every key holds exactly the last value acknowledged to its client.
+
+## 11. The production host (step 3)
+
+`replica.Replica` is one replica of one group (Raft, rsm, one of three services, transport). `internal/host` runs one per OS process: one goroutine owns the replica; the ticker (10 ms), peer messages (gRPC streams, `grpcnet`), client requests (unary `Client.Do`) and admin calls all enter through a mailbox channel. The loop takes one event, drains up to 512 more, then runs `Ready`/`Release` until nothing is left: one fsync covers the whole batch. A failed fsync or a state machine that cannot apply a committed entry stops the process (fail-stop).
+
+`--admin` serves the `Admin` service (block a link in one or both directions, add delay, heal, status) through the `faulty` transport wrapper: real-process tests cut links without root. `kill -9` is a process crash, not a power loss; losing unsynced writes is only simulated.

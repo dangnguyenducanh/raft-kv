@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 fail=0
 
 # packages that must be pure state machines: no time, sync, goroutines
-pure=(internal/raft internal/storage internal/rsm internal/kv internal/shardctrler internal/shardkv internal/client internal/linz)
+pure=(internal/raft internal/storage internal/rsm internal/kv internal/shardctrler internal/shardkv internal/replica internal/enc internal/client internal/linz)
 for d in "${pure[@]}"; do
   [ -d "$d" ] || continue
   files=$(find "$d" -name '*.go' ! -name '*_test.go' ! -path '*/wal/*' ! -path '*/linz/check.go')

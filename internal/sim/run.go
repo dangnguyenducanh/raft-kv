@@ -22,6 +22,9 @@ func Run(p Params) (res Result) {
 			res = Result{Params: p, Nodes: p.nodes(), Failure: &Failure{Class: "Panic", Msg: fmt.Sprintf("%v\n%s", r, debug.Stack())}}
 		}
 	}()
+	if p.Sharded {
+		return runSharded(p)
+	}
 	return run(p)
 }
 

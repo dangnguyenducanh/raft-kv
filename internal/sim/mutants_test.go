@@ -14,20 +14,26 @@ import (
 )
 
 var mutantDesc = map[string]string{
-	"M1": "votedFor not persisted",
-	"M2": "currentTerm not persisted",
-	"M3": "leader commits an earlier-term entry by counting replicas (Figure 8)",
-	"M4": "follower truncates its log on every AppendEntries, match or not",
-	"M5": "responses released before the fsync completes",
-	"M6": "vote granted without the up-to-date check",
-	"M7": "no (client_id, seq) deduplication in the state machine",
-	"M8": "InstallSnapshot always discards the log suffix",
-	"M9": "Get served from the leader's local map without the log",
+	"M1":  "votedFor not persisted",
+	"M2":  "currentTerm not persisted",
+	"M3":  "leader commits an earlier-term entry by counting replicas (Figure 8)",
+	"M4":  "follower truncates its log on every AppendEntries, match or not",
+	"M5":  "responses released before the fsync completes",
+	"M6":  "vote granted without the up-to-date check",
+	"M7":  "no (client_id, seq) deduplication in the state machine",
+	"M8":  "InstallSnapshot always discards the log suffix",
+	"M9":  "Get served from the leader's local map without the log",
+	"M10": "client sessions are not transferred with a migrating shard",
+	"M12": "a migrating shard is installed without its data",
+	"M11": "a shard that moved away keeps serving requests (BePulling is not frozen)",
 }
 
 // kvMutants are searched with the KV workload and Porcupine (and every safety
 // checker); M1-M6 with the Raft safety suite as in step 1.
 var kvMutants = map[string]bool{"M7": true, "M8": true, "M9": true}
+
+// shardMutants are searched with the multi-group simulator.
+var shardMutants = map[string]bool{"M10": true, "M11": true, "M12": true}
 
 func testOf(class string) string {
 	for _, st := range safetyTests {
@@ -60,7 +66,7 @@ func TestMutantsDetected(t *testing.T) {
 	if os.Getenv("RAFTKV_NO_FIGURE8") == "1" {
 		profiles = Profiles[:len(Profiles)-1]
 	}
-	for _, m := range []string{"M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9"} {
+	for _, m := range []string{"M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11", "M12"} {
 		if only := os.Getenv("RAFTKV_MUTANT_ONLY"); only != "" && only != m {
 			continue
 		}
@@ -71,6 +77,9 @@ func TestMutantsDetected(t *testing.T) {
 		if kvMutants[m] {
 			profs = KVProfiles
 		}
+		if shardMutants[m] {
+			profs = ShardProfiles
+		}
 	search:
 		for lo := 1; lo <= maxSeeds; lo += chunk {
 			var ps []Params
@@ -80,7 +89,9 @@ func TestMutantsDetected(t *testing.T) {
 				}
 			}
 			var rs []kvRun
-			if kvMutants[m] {
+			if shardMutants[m] {
+				rs = runShardedMany(ps)
+			} else if kvMutants[m] {
 				rs = runKVMany(ps)
 			} else {
 				for _, r := range runMany(ps) {
@@ -95,6 +106,9 @@ func TestMutantsDetected(t *testing.T) {
 					rw.class, rw.test = "NotLinearizable", "TestLinearizableKV"
 				default:
 					continue
+				}
+				if shardMutants[m] {
+					rw.test = "TestShardedLinearizable"
 				}
 				rw.detected = true
 				rw.seed, rw.profile = r.Params.Seed, string(r.Params.Profile)

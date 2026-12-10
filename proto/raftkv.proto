@@ -70,6 +70,27 @@ enum OpType {
   OP_PUT = 1;
   OP_APPEND = 2;
   OP_CAS = 3;
+  // controller (shard configuration service)
+  OP_JOIN = 4;
+  OP_LEAVE = 5;
+  OP_MOVE = 6;
+  OP_QUERY = 7;       // read through the log (linearizable)
+  OP_QUERY_LOCAL = 8; // read the replica's own copy: configurations never change once created, so a stale answer is safe for routing and polling
+}
+
+// One replica group as the configuration lists it. servers are Addr strings
+// ("g<group>/n<id>"); an address book maps them to host:port in production.
+message GroupServers {
+  uint64 gid = 1;
+  repeated string servers = 2;
+}
+
+// One version of the shard assignment (SPEC 5.9). shards has 16 entries
+// (gid owning each shard, 0 = unassigned); groups is sorted by gid.
+message Config {
+  uint64 num = 1;
+  repeated uint64 shards = 2;
+  repeated GroupServers groups = 3;
 }
 
 message Request {
@@ -80,6 +101,12 @@ message Request {
   string value = 5;
   string expect = 6;
   bool create = 7;
+  // controller operations
+  repeated GroupServers join = 8;
+  repeated uint64 leave = 9;
+  uint32 shard = 10; // Move
+  uint64 gid = 11;   // Move
+  int64 num = 12;    // Query (-1 = latest)
 }
 
 message Response {
@@ -87,6 +114,8 @@ message Response {
   string value = 2;
   bool found = 3;
   uint64 leader_hint = 4;
+  Config config = 5; // Query
+  uint64 seq = 6;    // seq of the request this answers (envelope transport has no call/return pairing)
 }
 
 // Shard migration messages (used from step 3 on).
@@ -110,6 +139,27 @@ message DeleteShard {
 
 message DeleteShardResp {
   Err err = 1;
+  uint64 cfg_num = 2;
+  uint32 shard = 3;
+}
+
+// Log entries of a sharded replica group (SPEC 5.10). Everything that changes
+// shard state is one of these, applied deterministically.
+message InstallShard {
+  uint64 cfg_num = 1;
+  uint32 shard = 2;
+  bytes data = 3;
+  bytes sessions = 4;
+}
+
+message ShardCmd {
+  oneof body {
+    Request client = 1;
+    Config reconfig = 2;
+    InstallShard install = 3;
+    DeleteShard delete = 4;
+    DeleteShard confirm_gc = 5;
+  }
 }
 
 message Envelope {
@@ -132,4 +182,48 @@ message Ack {}
 // Peer-to-peer replication stream: fire-and-forget Envelopes.
 service Raft {
   rpc Stream(stream Envelope) returns (Ack);
+}
+
+// Client entry point of every replica (kv, controller or sharded kv).
+service Client {
+  rpc Do(Request) returns (Response);
+}
+
+message BlockReq {
+  string peer = 1;
+  bool out = 2;
+  bool in = 3;
+}
+
+message DelayReq {
+  string peer = 1;
+  int64 delay_ms = 2;
+}
+
+message StatusReq {}
+
+message StatusResp {
+  uint64 group = 1;
+  uint64 id = 2;
+  string role = 3;
+  uint64 term = 4;
+  uint64 leader = 5;
+  uint64 commit = 6;
+  uint64 applied = 7;
+  uint64 snap_index = 8;
+  uint64 last_index = 9;
+  int64 elections = 10;
+  int64 snaps_installed = 11;
+  int64 compactions = 12;
+  uint64 config_num = 13; // sharded replicas
+  int64 migrations = 14;  // shards installed from another group
+  int64 log_bytes = 15;
+}
+
+// Fault injection for real-process tests (SPEC D13); only served with --admin.
+service Admin {
+  rpc Block(BlockReq) returns (Ack);
+  rpc SetDelay(DelayReq) returns (Ack);
+  rpc Heal(Ack) returns (Ack);
+  rpc Status(StatusReq) returns (StatusResp);
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/dangnguyenducanh/raft-kv/internal/pb"
 	"github.com/dangnguyenducanh/raft-kv/internal/raft"
 	"github.com/dangnguyenducanh/raft-kv/internal/rsm"
+	"github.com/dangnguyenducanh/raft-kv/internal/transport"
 )
 
 // Server is the client-facing front of one replica: it turns a Request into a
@@ -30,7 +31,9 @@ func (s *Server) HandleClient(req *pb.Request, reply func(*pb.Response)) {
 	if raft.Mutant == "M9" && req.Op == pb.OpType_OP_GET && st.Role == raft.Leader {
 		// mutant M9: answer a read from the local map at once. A deposed
 		// leader that does not know it yet returns stale data.
-		reply(s.store.Get(req.Key))
+		resp := s.store.Get(req.Key)
+		resp.Seq = req.Seq
+		reply(resp)
 		return
 	}
 	cmd, err := proto.MarshalOptions{Deterministic: true}.Marshal(req)
@@ -39,13 +42,22 @@ func (s *Server) HandleClient(req *pb.Request, reply func(*pb.Response)) {
 	}
 	s.rs.Submit(cmd, func(res []byte, e rsm.Err) {
 		if e != rsm.OK {
-			reply(&pb.Response{Err: pb.Err_NOT_LEADER, LeaderHint: s.r.Status().Lead})
+			reply(&pb.Response{Err: pb.Err_NOT_LEADER, LeaderHint: s.r.Status().Lead, Seq: req.Seq})
 			return
 		}
 		var resp pb.Response
 		if err := proto.Unmarshal(res, &resp); err != nil {
 			panic(err)
 		}
+		resp.Seq = req.Seq
 		reply(&resp)
 	})
+}
+
+// Recv, Tick and Counters complete the replica.Service interface: the plain KV
+// has no peer-to-peer messages or background work.
+func (s *Server) Recv(from transport.Addr, env *pb.Envelope) {}
+func (s *Server) Tick()                                      {}
+func (s *Server) Counters() (configNum uint64, migrations int64) {
+	return 0, 0
 }

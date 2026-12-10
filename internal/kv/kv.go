@@ -129,30 +129,38 @@ func (s *Store) Digest() uint64 {
 //
 // where string/bytes is a uvarint length followed by the bytes.
 func (s *Store) Snapshot() []byte {
-	var b []byte
+	d, ss := s.Parts()
+	return append(d, ss...)
+}
+
+// Parts returns the two halves of the snapshot separately: the data section
+// and the session section. A migrating shard ships both (SPEC 5.10): the data
+// so the new owner serves the same values, the sessions so it also remembers
+// which requests it already executed.
+func (s *Store) Parts() (data, sessions []byte) {
 	keys := make([]string, 0, len(s.m))
 	for k := range s.m {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	b = binary.AppendUvarint(b, uint64(len(keys)))
+	data = binary.AppendUvarint(data, uint64(len(keys)))
 	for _, k := range keys {
-		b = appendStr(b, k)
-		b = appendStr(b, s.m[k])
+		data = appendStr(data, k)
+		data = appendStr(data, s.m[k])
 	}
 	ids := make([]uint64, 0, len(s.sessions))
 	for id := range s.sessions {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	b = binary.AppendUvarint(b, uint64(len(ids)))
+	sessions = binary.AppendUvarint(sessions, uint64(len(ids)))
 	for _, id := range ids {
 		ss := s.sessions[id]
-		b = binary.AppendUvarint(b, id)
-		b = binary.AppendUvarint(b, ss.seq)
-		b = appendStr(b, string(ss.reply))
+		sessions = binary.AppendUvarint(sessions, id)
+		sessions = binary.AppendUvarint(sessions, ss.seq)
+		sessions = appendStr(sessions, string(ss.reply))
 	}
-	return b
+	return data, sessions
 }
 
 func appendStr(b []byte, s string) []byte {
@@ -188,22 +196,53 @@ func (r *reader) str() string {
 	return s
 }
 
-// Restore replaces the state by a snapshot made by Snapshot.
-func (s *Store) Restore(data []byte) error {
-	r := &reader{b: data}
+func readData(r *reader) map[string]string {
 	m := map[string]string{}
 	for n := r.uvarint(); n > 0 && r.err == nil; n-- {
 		k := r.str()
 		m[k] = r.str()
 	}
+	return m
+}
+
+func readSessions(r *reader) map[uint64]*session {
 	sessions := map[uint64]*session{}
 	for n := r.uvarint(); n > 0 && r.err == nil; n-- {
 		id, seq := r.uvarint(), r.uvarint()
 		sessions[id] = &session{seq: seq, reply: []byte(r.str())}
 	}
+	return sessions
+}
+
+// Restore replaces the state by a snapshot made by Snapshot.
+func (s *Store) Restore(data []byte) error {
+	r := &reader{b: data}
+	m := readData(r)
+	sessions := readSessions(r)
 	if r.err != nil || len(r.b) != 0 {
 		return errCorrupt
 	}
 	s.m, s.sessions = m, sessions
 	return nil
+}
+
+// FromParts builds a store from the two halves made by Parts. An empty
+// sessions slice means "no sessions" (used by mutant M10 and by new shards).
+func FromParts(data, sessions []byte) (*Store, error) {
+	s := New()
+	if len(data) > 0 {
+		r := &reader{b: data}
+		s.m = readData(r)
+		if r.err != nil || len(r.b) != 0 {
+			return nil, errCorrupt
+		}
+	}
+	if len(sessions) > 0 {
+		r := &reader{b: sessions}
+		s.sessions = readSessions(r)
+		if r.err != nil || len(r.b) != 0 {
+			return nil, errCorrupt
+		}
+	}
+	return s, nil
 }

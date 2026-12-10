@@ -55,6 +55,13 @@ type peer struct {
 // peers maps every other replica to its host:port; more can be added later
 // with AddPeer.
 func New(self transport.Addr, listen string, peers map[transport.Addr]string, h transport.Handler) (*Net, error) {
+	return NewWith(self, listen, peers, h, nil)
+}
+
+// NewWith is New plus a hook that registers more services on the same gRPC
+// server before it starts serving (the production host adds the client and
+// admin services this way, so one replica needs one port).
+func NewWith(self transport.Addr, listen string, peers map[transport.Addr]string, h transport.Handler, register func(*grpc.Server)) (*Net, error) {
 	lis, err := net.Listen("tcp", listen)
 	if err != nil {
 		return nil, err
@@ -66,6 +73,9 @@ func New(self transport.Addr, listen string, peers map[transport.Addr]string, h 
 		srv: grpc.NewServer(grpc.MaxRecvMsgSize(MaxMsg), grpc.MaxSendMsgSize(MaxMsg)),
 	}
 	pb.RegisterRaftServer(n.srv, n)
+	if register != nil {
+		register(n.srv)
+	}
 	n.wg.Add(1)
 	go func() { defer n.wg.Done(); _ = n.srv.Serve(lis) }()
 	for a, hp := range peers {

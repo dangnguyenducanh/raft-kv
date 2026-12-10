@@ -234,6 +234,8 @@ func TestRegressionSeeds(t *testing.T) {
 		Profile Profile `json:"profile"`
 		Nodes   int     `json:"nodes"`
 		KV      bool    `json:"kv"`
+		Sharded bool    `json:"sharded"`
+		OwnKeys bool    `json:"own_keys"`
 		Snap    int     `json:"snap_bytes"`
 		Note    string  `json:"note"`
 	}
@@ -241,6 +243,13 @@ func TestRegressionSeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range list {
+		if e.Sharded {
+			r := runShardedChecked(Params{Seed: e.Seed, Profile: e.Profile, SnapBytes: e.Snap, OwnKeys: e.OwnKeys})
+			if r.Failure != nil || r.verdict != linz.Ok {
+				t.Errorf("regression %s seed %d (%s): failure %v, verdict %s", e.Test, e.Seed, e.Note, r.Failure, r.verdict)
+			}
+			continue
+		}
 		if e.KV {
 			r := runKV(Params{Seed: e.Seed, Profile: e.Profile, Nodes: e.Nodes, SnapBytes: e.Snap})
 			if r.Failure != nil || r.verdict != linz.Ok {

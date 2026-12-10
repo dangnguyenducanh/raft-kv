@@ -30,10 +30,16 @@ type kvLoad struct {
 	probeDone bool
 }
 
+// doer is what a workload client needs from its clerk (the plain Clerk of one
+// group, or the ShardClerk of the sharded store).
+type doer interface {
+	Do(req *pb.Request, done func(resp *pb.Response, attempts int))
+}
+
 type kvClient struct {
 	l      *kvLoad
 	id     uint64 // 1-based; the history's ClientId is id-1
-	ck     *kvclient.Clerk
+	ck     doer
 	rnd    *rand.Rand
 	total  int
 	issued int
@@ -87,7 +93,9 @@ func (s *Sim) startKVWorkload() {
 	for i := 0; i < nc; i++ {
 		c := &kvClient{l: l, id: uint64(i + 1), rnd: s.stream(fmt.Sprintf("kvclient/%d", i+1)),
 			total: 50 + l.rnd.IntN(40), seen: map[string]string{}}
-		c.ck = kvclient.New(1000+c.id, len(s.nodes), &simEnv{l: l, ck: func() *kvclient.Clerk { return c.ck }}, c.rnd)
+		var ck *kvclient.Clerk
+		ck = kvclient.New(1000+c.id, len(s.nodes), &simEnv{l: l, ck: func() *kvclient.Clerk { return ck }}, c.rnd)
+		c.ck = ck
 		l.clients = append(l.clients, c)
 		s.at(2*Second+Time(c.rnd.Int64N(int64(500*Millisecond))), c.next)
 	}
