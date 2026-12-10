@@ -1,0 +1,3 @@
+# plotting only; both are already present in the shared swecy env
+matplotlib>=3.8
+pandas>=2.2

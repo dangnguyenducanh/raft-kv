@@ -1,0 +1,26 @@
+# data and run output (never committed)
+data/
+logs/
+build/
+bin/
+private/
+.venv/
+node_modules/
+*.db
+*.log
+*.pprof
+*.prof
+coverage.out
+.fsync_probe
+__pycache__/
+
+# downloaded external tools (protoc, maelstrom, its store/ output)
+tools/protoc/
+tools/maelstrom/
+store/
+
+# large or raw outputs; summarised CSV/JSON under results/ is committed
+results/raw/
+corpora/crashes/
+*.test
+*.out
